@@ -118,7 +118,7 @@ services:
     restart: unless-stopped
 
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.150.1@sha256:a516c26968aa1feb5e5fc0562e3338ea13755cb4f373603226bcc4e276374ad0
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
     ports:
       - "127.0.0.1:4318:4318"   # OTLP HTTP — services connect here
       - "127.0.0.1:8889:8889"   # Prometheus scrape endpoint
