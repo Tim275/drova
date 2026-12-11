@@ -3,7 +3,7 @@ services:
   # ── Infrastructure ────────────────────────────────────────────────────────────
 
   postgres:
-    image: postgres:16-alpine@sha256:4e6e670bb069649261c9c18031f0aded7bb249a5b6664ddec29c013a89310d50
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     environment:
       POSTGRES_USER: drova
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
