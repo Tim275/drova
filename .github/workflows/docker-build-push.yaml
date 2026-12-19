@@ -20,15 +20,14 @@ permissions:
   pull-requests: write
   id-token: write
   attestations: write
-  # packages: write
+  packages: write
   security-events: write
 
 env:
   REGISTRY: harbor.timourhomelab.org
   IMAGE_PREFIX: harbor.timourhomelab.org/drova
-  # ghcr (public):
-  # REGISTRY: ghcr.io
-  # IMAGE_PREFIX: ghcr.io/tim275/drova
+  # public mirror
+  MIRROR_PREFIX: ghcr.io/tim275/drova
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
@@ -86,7 +85,13 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.HARBOR_USERNAME }}
           password: ${{ secrets.HARBOR_PASSWORD }}
-          # ghcr: username: ${{ github.actor }} / password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract tag
         id: tag
@@ -219,6 +224,17 @@ jobs:
           subject-name: ${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
           subject-digest: ${{ steps.digest.outputs.value }}
           push-to-registry: true
+
+      # same digest as Harbor; .sig copied so the mirror verifies with cosign
+      - name: Mirror to GHCR
+        run: |
+          SRC=${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
+          DST=${{ env.MIRROR_PREFIX }}/${{ matrix.service }}
+          TAG=${{ steps.tag.outputs.TAG }}
+          SIG_TAG=$(echo "${{ steps.digest.outputs.value }}" | tr ':' '-').sig
+          crane copy "$SRC:$TAG" "$DST:$TAG"
+          crane copy "$SRC:$SIG_TAG" "$DST:$SIG_TAG"
+          crane tag "$DST:$TAG" latest
 
   trigger_gitops:
     name: Trigger GitOps
