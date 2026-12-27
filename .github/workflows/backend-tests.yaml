@@ -35,6 +35,7 @@ jobs:
               - '.github/workflows/backend-tests.yaml'
               - 'tests/**'
               - '.github/workflows/e2e-tests.yaml'
+              - 'deploy/e2e/**'
 
   lint:
     name: Lint & Security Scan
