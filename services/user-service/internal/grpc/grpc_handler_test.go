@@ -2,6 +2,7 @@ package grpc_handler
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	pb "drova/shared/proto/user"
@@ -28,6 +29,22 @@ func TestRegister_AppliesTheHTTPRules(t *testing.T) {
 			}
 			mutate(req)
 			if _, err := h.Register(context.Background(), req); status.Code(err) != codes.InvalidArgument {
+				t.Errorf("want InvalidArgument, got %v", err)
+			}
+		})
+	}
+}
+
+func TestUpdateProfile_AppliesTheHTTPRules(t *testing.T) {
+	h := New(nil, nil, nil, zap.NewNop().Sugar())
+	bad := map[string]*pb.UpdateProfileRequest{
+		"short name":  {DisplayName: "x"},
+		"bad phone":   {Phone: "<script>"},
+		"long avatar": {AvatarUrl: strings.Repeat("a", 501)},
+	}
+	for name, req := range bad {
+		t.Run(name, func(t *testing.T) {
+			if _, err := h.UpdateProfile(context.Background(), req); status.Code(err) != codes.InvalidArgument {
 				t.Errorf("want InvalidArgument, got %v", err)
 			}
 		})

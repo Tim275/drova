@@ -185,16 +185,9 @@ func (app *application) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type updateProfileRequest struct {
-	DisplayName string `json:"display_name" validate:"omitempty,min=2,max=50"`
-	AvatarURL   string `json:"avatar_url"   validate:"omitempty,max=500"`
-	Phone       string `json:"phone"        validate:"omitempty,min=7,max=20,phone"`
-	Address     string `json:"address"      validate:"omitempty,max=200"`
-}
-
 func (app *application) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r)
-	var req updateProfileRequest
+	var req middleware.Profile
 	if err := middleware.ReadJSON(r, &req); err != nil {
 		middleware.WriteError(w, http.StatusBadRequest, "invalid json")
 		return

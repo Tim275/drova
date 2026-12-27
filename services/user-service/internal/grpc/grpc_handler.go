@@ -92,6 +92,10 @@ func (h *Handler) GetUser(ctx context.Context, req *pb.GetUserRequest) (*pb.User
 }
 
 func (h *Handler) UpdateProfile(ctx context.Context, req *pb.UpdateProfileRequest) (*pb.UserResponse, error) {
+	p := middleware.Profile{DisplayName: req.DisplayName, AvatarURL: req.AvatarUrl, Phone: req.Phone, Address: req.Address}
+	if !p.Valid() {
+		return nil, status.Error(codes.InvalidArgument, "check profile fields and format")
+	}
 	if err := h.svc.UpdateProfile(ctx, req.UserId, req.DisplayName, req.AvatarUrl, req.Phone, req.Address); err != nil {
 		h.log.Errorw("grpc update profile", zap.Error(err))
 		return nil, status.Error(codes.Internal, "could not update profile")

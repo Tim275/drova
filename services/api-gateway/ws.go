@@ -27,6 +27,7 @@ var numericIDRe = regexp.MustCompile(`^[0-9]+$`)
 const (
 	wsPingInterval = 25 * time.Second
 	wsReadLimit    = 64 << 10
+	wsWriteWait    = 10 * time.Second
 	wsPongWait     = 35 * time.Second
 )
 
@@ -39,6 +40,7 @@ func sendWSError(conn *websocket.Conn, mu *sync.Mutex, message string) {
 		return
 	}
 	mu.Lock()
+	conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 	conn.WriteMessage(websocket.TextMessage, msg) //nolint:errcheck
 	mu.Unlock()
 }
@@ -112,6 +114,7 @@ func subscribeUserWS(ctx context.Context, channel string, conn *websocket.Conn, 
 				return
 			}
 			mu.Lock()
+			conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 			err := conn.WriteMessage(websocket.TextMessage, []byte(msg.Payload))
 			mu.Unlock()
 			if err != nil {

@@ -21,6 +21,16 @@ type Registration struct {
 
 func (r Registration) Valid() bool { return validate.Struct(r) == nil }
 
+// Profile holds the rules for a profile change, for HTTP and gRPC alike.
+type Profile struct {
+	DisplayName string `json:"display_name" validate:"omitempty,min=2,max=50"`
+	AvatarURL   string `json:"avatar_url"   validate:"omitempty,max=500"`
+	Phone       string `json:"phone"        validate:"omitempty,min=6,max=20,phone"`
+	Address     string `json:"address"      validate:"omitempty,max=200"`
+}
+
+func (p Profile) Valid() bool { return validate.Struct(p) == nil }
+
 var phoneRx = regexp.MustCompile(`^\+?[0-9][\d\s\-\(\)]{5,18}$`)
 
 func isStrongPassword(s string) bool {
