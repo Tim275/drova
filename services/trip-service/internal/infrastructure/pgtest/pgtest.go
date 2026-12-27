@@ -11,8 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// BrokenRead returns a pool where every SELECT sends the given text columns as
-// one row and then fails.
+// BrokenRead returns a pool where every SELECT sends one row and then fails.
 func BrokenRead(t *testing.T, row ...string) *pgxpool.Pool {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

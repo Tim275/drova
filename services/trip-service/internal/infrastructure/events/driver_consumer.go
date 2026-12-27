@@ -246,13 +246,11 @@ func billedAmount(fare *domain.RideFareModel, endLat, endLng float64) int64 {
 func (c *DriverConsumer) handleTripCancelled(ctx context.Context, payload []byte) error {
 	var msg messaging.KafkaMessage
 	if err := json.Unmarshal(payload, &msg); err != nil {
-		c.log.Warnw("handleTripCancelled: unmarshal envelope", "err", err)
-		return nil
+		return fmt.Errorf("unmarshal envelope: %w", err)
 	}
 	var data messaging.TripCancelledEvent
 	if err := json.Unmarshal(msg.Data, &data); err != nil {
-		c.log.Warnw("handleTripCancelled: unmarshal data", "err", err)
-		return nil
+		return fmt.Errorf("unmarshal data: %w", err)
 	}
 	// only the sender's own ID comes from the JWT, the other one is client input
 	actorID := data.RiderID
@@ -266,13 +264,11 @@ func (c *DriverConsumer) handleStatusUpdate(status string) func(context.Context,
 	return func(ctx context.Context, payload []byte) error {
 		var msg messaging.KafkaMessage
 		if err := json.Unmarshal(payload, &msg); err != nil {
-			c.log.Warnw("handleStatusUpdate: unmarshal envelope", "status", status, "err", err)
-			return nil
+			return fmt.Errorf("unmarshal envelope: %w", err)
 		}
 		var data messaging.TripStatusEvent
 		if err := json.Unmarshal(msg.Data, &data); err != nil {
-			c.log.Warnw("handleStatusUpdate: unmarshal data", "status", status, "err", err)
-			return nil
+			return fmt.Errorf("unmarshal data: %w", err)
 		}
 		trip, err := c.assignedTrip(ctx, data.TripID, data.DriverID)
 		if err != nil || trip == nil {

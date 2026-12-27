@@ -275,13 +275,11 @@ func (c *TripConsumer) driverPos(ctx context.Context, driverID, packageSlug stri
 func (c *TripConsumer) handleTripCancelled(ctx context.Context, payload []byte) error {
 	var msg messaging.KafkaMessage
 	if err := json.Unmarshal(payload, &msg); err != nil {
-		c.log.Warnw("handleTripCancelled: unmarshal envelope", "err", err)
-		return nil
+		return fmt.Errorf("unmarshal envelope: %w", err)
 	}
 	var data messaging.TripCancelledEvent
 	if err := json.Unmarshal(msg.Data, &data); err != nil {
-		c.log.Warnw("handleTripCancelled: unmarshal data", "err", err)
-		return nil
+		return fmt.Errorf("unmarshal data: %w", err)
 	}
 	c.waitingDelete(ctx, data.TripID)
 	if c.sim != nil {
@@ -308,13 +306,11 @@ func (c *TripConsumer) handleTripCancelled(ctx context.Context, payload []byte) 
 func (c *TripConsumer) handleTripCompleted(ctx context.Context, payload []byte) error {
 	var msg messaging.KafkaMessage
 	if err := json.Unmarshal(payload, &msg); err != nil {
-		c.log.Warnw("handleTripCompleted: unmarshal envelope", "err", err)
-		return nil
+		return fmt.Errorf("unmarshal envelope: %w", err)
 	}
 	var data messaging.TripStatusEvent
 	if err := json.Unmarshal(msg.Data, &data); err != nil {
-		c.log.Warnw("handleTripCompleted: unmarshal data", "err", err)
-		return nil
+		return fmt.Errorf("unmarshal data: %w", err)
 	}
 	if data.DriverID != "" {
 		c.service.ClearBusy(ctx, data.DriverID, data.TripID)
