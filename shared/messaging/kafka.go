@@ -464,11 +464,13 @@ func (k *Kafka) consumeDLQLoop(ctx context.Context, groupID string) {
 // attempt 2 → drova.retry.2 (5 min delay)
 // attempt 3 → drova.retry.3 (30 min delay)
 // attempt 4+ → dead.letter.queue
+// Invalid JSON skips the retries, no handler can ever read it.
 func (k *Kafka) publishToRetry(ctx context.Context, original kafka.Message, groupID string, attempt int, failureErr error) error {
 	retryTopics := []string{TopicRetry1, TopicRetry2, TopicRetry3}
 	delays := []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute}
 
-	if attempt > len(retryTopics) {
+	broken := !json.Valid(original.Value)
+	if broken || attempt > len(retryTopics) {
 		dlq := DLQMessage{
 			OriginalTopic: original.Topic,
 			OriginalKey:   string(original.Key),
@@ -477,11 +479,15 @@ func (k *Kafka) publishToRetry(ctx context.Context, original kafka.Message, grou
 			FailedAt:      time.Now().UTC(),
 			Payload:       original.Value,
 		}
+		if broken {
+			dlq.Payload, _ = json.Marshal(original.Value) // []byte becomes base64
+			dlq.PayloadEncoding = "base64"
+		}
 		payload, err := json.Marshal(dlq)
 		if err != nil {
 			return fmt.Errorf("marshal DLQ message: %w", err)
 		}
-		log.Printf("max retries exceeded for topic %s — sending to DLQ", original.Topic)
+		log.Printf("sending message from topic %s to DLQ (retries=%d, valid json=%t)", original.Topic, dlq.RetryCount, !broken)
 		return k.PublishMessage(ctx, TopicDeadLetterQueue, payload)
 	}
 

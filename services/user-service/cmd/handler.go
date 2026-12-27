@@ -25,8 +25,7 @@ func secureCookie() bool {
 
 func (app *application) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req middleware.Registration
-	if err := middleware.ReadJSON(r, &req); err != nil {
-		middleware.WriteError(w, http.StatusBadRequest, "invalid json")
+	if !middleware.ReadJSON(w, r, &req) {
 		return
 	}
 	if !middleware.Validate(w, req) {
@@ -188,8 +187,7 @@ func (app *application) handleGetMe(w http.ResponseWriter, r *http.Request) {
 func (app *application) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetClaims(r)
 	var req middleware.Profile
-	if err := middleware.ReadJSON(r, &req); err != nil {
-		middleware.WriteError(w, http.StatusBadRequest, "invalid json")
+	if !middleware.ReadJSON(w, r, &req) {
 		return
 	}
 	if !middleware.Validate(w, req) {

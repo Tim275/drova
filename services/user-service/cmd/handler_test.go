@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,6 +151,7 @@ func TestHandleRegister_InvalidPayload(t *testing.T) {
 		want int
 	}{
 		{"bad json", `{invalid}`, http.StatusBadRequest},
+		{"too large", `{"display_name":"` + strings.Repeat("a", 64<<10) + `"}`, http.StatusRequestEntityTooLarge},
 		{"missing email", `{"password":"secret123","role":"rider"}`, http.StatusUnprocessableEntity},
 		{"short password", `{"email":"a@b.de","password":"short","role":"rider"}`, http.StatusUnprocessableEntity},
 		{"bad role", `{"email":"a@b.de","password":"secret123","role":"admin"}`, http.StatusUnprocessableEntity},
