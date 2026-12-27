@@ -76,3 +76,33 @@ func TestGetByTripID(t *testing.T) {
 		t.Fatalf("saved payment not returned: %+v", got)
 	}
 }
+
+func TestMarkSuccess(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	// a paid session without a row must not be logged as marked
+	if err := s.MarkSuccess(ctx, "cs_test_unknown", time.Now()); err == nil {
+		t.Fatal("unknown session: want an error, got nil")
+	}
+
+	pending := &domain.Payment{
+		TripID: "trip-2", UserID: 7, DriverID: "8", AmountCents: 1250, Currency: "eur",
+		Status: types.PaymentStatusPending, StripeSessionID: "cs_test_2", CreatedAt: time.Now(),
+	}
+	if err := s.Save(ctx, pending); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the event may come twice
+		if err := s.MarkSuccess(ctx, "cs_test_2", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.GetByTripID(ctx, "trip-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != types.PaymentStatusSuccess || got.PlatformFeeCents != 250 || got.DriverPayoutCents != 1000 {
+		t.Fatalf("payment not marked: %+v", got)
+	}
+}

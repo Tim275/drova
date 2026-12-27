@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"drova/services/payment-service/internal/domain"
@@ -55,7 +56,7 @@ func (s *paymentStore) GetByTripID(ctx context.Context, tripID string) (*domain.
 }
 
 func (s *paymentStore) MarkSuccess(ctx context.Context, stripeSessionID string, paidAt time.Time) error {
-	_, err := s.db.Exec(ctx, `
+	tag, err := s.db.Exec(ctx, `
 		UPDATE payments
 		SET status              = 'success',
 		    paid_at             = $1,
@@ -64,5 +65,11 @@ func (s *paymentStore) MarkSuccess(ctx context.Context, stripeSessionID string, 
 		WHERE stripe_session_id = $3`,
 		paidAt, platformFeePercent, stripeSessionID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("no payment for stripe session %s", stripeSessionID)
+	}
+	return nil
 }
