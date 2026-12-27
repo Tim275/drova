@@ -166,7 +166,7 @@ func main() {
 	if err != nil {
 		log.Fatalw("grpc listen", zap.Error(err))
 	}
-	grpcSrv := grpc.NewServer(append(tracing.WithTracingInterceptors(),
+	grpcSrv := grpc.NewServer(append(tracing.ServerOptions(log),
 		grpc.KeepaliveParams(keepalive.ServerParameters{
 			MaxConnectionIdle: 30 * time.Second,
 			Time:              20 * time.Second,

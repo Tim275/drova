@@ -1,14 +1,36 @@
 package tracing
 
 import (
+	"context"
+	"runtime/debug"
+
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/stats"
+	"google.golang.org/grpc/status"
 )
 
-func WithTracingInterceptors() []grpc.ServerOption {
+// ServerOptions adds tracing and panic recovery; grpc-go ends the process on a handler panic.
+func ServerOptions(log *zap.SugaredLogger) []grpc.ServerOption {
 	return []grpc.ServerOption{
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
+		grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (_ any, err error) {
+			defer recoverPanic(&err, log, info.FullMethod)
+			return next(ctx, req)
+		}),
+		grpc.ChainStreamInterceptor(func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, next grpc.StreamHandler) (err error) {
+			defer recoverPanic(&err, log, info.FullMethod)
+			return next(srv, ss)
+		}),
+	}
+}
+
+func recoverPanic(err *error, log *zap.SugaredLogger, method string) {
+	if r := recover(); r != nil {
+		log.Errorw("grpc handler panic", "method", method, "panic", r, "stack", string(debug.Stack()))
+		*err = status.Error(codes.Internal, "internal error")
 	}
 }
 

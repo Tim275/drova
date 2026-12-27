@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -231,4 +232,15 @@ func TestUnregisterDriver_IsSoftNoop(t *testing.T) {
 		t.Error("UnregisterDriver must be soft — driver hash should survive")
 	}
 	_ = time.Second
+}
+
+func TestNearbyRadius(t *testing.T) {
+	for in, want := range map[float64]float64{0: 10, -3: 10, 15: 15, 50: 50, 20000: 50, math.Inf(1): 50} {
+		if got := nearbyRadius(in); got != want {
+			t.Errorf("nearbyRadius(%v) = %v, want %v", in, got, want)
+		}
+	}
+	if got := nearbyRadius(math.NaN()); got != 10 {
+		t.Errorf("nearbyRadius(NaN) = %v, want 10", got)
+	}
 }

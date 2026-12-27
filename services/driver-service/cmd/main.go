@@ -113,7 +113,7 @@ func main() {
 	consumer := events.NewTripConsumer(kafka, svc, rdb, log, simulator)
 	consumer.Start(ctx)
 
-	grpcSrv := grpcserver.NewServer(append(tracing.WithTracingInterceptors(),
+	grpcSrv := grpcserver.NewServer(append(tracing.ServerOptions(log),
 		grpcserver.KeepaliveParams(keepalive.ServerParameters{
 			MaxConnectionIdle: 30 * time.Second,
 			Time:              20 * time.Second,

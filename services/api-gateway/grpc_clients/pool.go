@@ -1,6 +1,7 @@
 package grpc_clients
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sync"
@@ -28,6 +29,21 @@ var (
 	UserClient   pbu.UserServiceClient
 )
 
+// above the 10s the trip-service gives Mapbox, below the gateway's 30s WriteTimeout
+const unaryTimeout = 15 * time.Second
+
+// defaultTimeout bounds unary calls whose caller set no deadline.
+func defaultTimeout(d time.Duration) grpc.UnaryClientInterceptor {
+	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		if _, ok := ctx.Deadline(); !ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, d)
+			defer cancel()
+		}
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+}
+
 func InitSharedClients() error {
 	once.Do(func() {
 		opts := append(
@@ -39,6 +55,7 @@ func InitSharedClients() error {
 				PermitWithoutStream: true,
 			}),
 			grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"round_robin":{}}]}`),
+			grpc.WithChainUnaryInterceptor(defaultTimeout(unaryTimeout)),
 		)
 
 		tripURL := os.Getenv("TRIP_SERVICE_URL")
