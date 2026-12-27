@@ -76,7 +76,7 @@ func main() {
 	poolURL := env.GetString("POOL_URL", env.GetString("DB_URL", ""))
 	poolCfg, err := pgxpool.ParseConfig(pgxURL(poolURL))
 	if err != nil {
-		log.Fatalw("db config", zap.Error(err))
+		log.Fatalw("db config: invalid POOL_URL or DB_URL")
 	}
 	poolCfg.MaxConns = 10
 	poolCfg.MinConns = 2

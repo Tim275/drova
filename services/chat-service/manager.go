@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
 )
 
+const wsWriteWait = 10 * time.Second
+
 type Room struct {
 	mu    sync.Mutex
 	conns map[string]*websocket.Conn // "rider" | "driver"
+	users int                        // guarded by RoomManager.mu
 }
 
 func newRoom() *Room {
@@ -23,26 +27,35 @@ func (r *Room) join(role string, conn *websocket.Conn) {
 	r.conns[role] = conn
 }
 
-func (r *Room) leave(role string) {
+func (r *Room) leave(role string, conn *websocket.Conn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.conns, role)
+	if r.conns[role] == conn { // a reconnect may have replaced it
+		delete(r.conns, role)
+	}
+}
+
+func (r *Room) send(conn *websocket.Conn, data []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return writeText(conn, data)
+}
+
+// writeText needs Room.mu held: gorilla allows one writer at a time.
+func writeText(conn *websocket.Conn, data []byte) error {
+	conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+	return conn.WriteMessage(websocket.TextMessage, data)
 }
 
 func (r *Room) broadcast(data []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for role, conn := range r.conns {
-		if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
+		if err := writeText(conn, data); err != nil {
 			delete(r.conns, role)
+			conn.Close() // client reconnects
 		}
 	}
-}
-
-func (r *Room) isEmpty() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.conns) == 0
 }
 
 type RoomManager struct {
@@ -70,13 +83,14 @@ func (m *RoomManager) Join(tripID, role string, conn *websocket.Conn) *Room {
 		m.cancels[tripID] = cancel
 		go m.subscribeRoom(ctx, tripID, room)
 	}
+	room.users++
 	m.mu.Unlock()
 
 	room.join(role, conn)
 	return room
 }
 
-func (m *RoomManager) Leave(tripID, role string) {
+func (m *RoomManager) Leave(tripID, role string, conn *websocket.Conn) {
 	m.mu.Lock()
 	room, ok := m.rooms[tripID]
 	m.mu.Unlock()
@@ -84,16 +98,17 @@ func (m *RoomManager) Leave(tripID, role string) {
 		return
 	}
 
-	room.leave(role)
+	room.leave(role, conn)
 
-	if room.isEmpty() {
-		m.mu.Lock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	room.users--
+	if room.users == 0 {
 		if cancel, ok := m.cancels[tripID]; ok {
 			cancel()
 			delete(m.cancels, tripID)
 		}
 		delete(m.rooms, tripID)
-		m.mu.Unlock()
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"time"
 
+	"drova/shared/logger"
+
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
@@ -31,7 +33,7 @@ func runMigrations(dbURL, migrationsPath string) error {
 func migrateOnce(migrationsPath, migrateURL string) error {
 	m, err := migrate.New("file://"+migrationsPath, migrateURL)
 	if err != nil {
-		return err
+		return logger.StripURL(err)
 	}
 	defer m.Close()
 
