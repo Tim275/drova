@@ -36,6 +36,7 @@ var wsRequireTicket = env.GetString("ENVIRONMENT", "development") != "developmen
 const (
 	wsPingInterval = 30 * time.Second
 	wsPongWait     = 120 * time.Second
+	wsReadLimit    = 64 << 10
 )
 
 var upgrader = websocket.Upgrader{
@@ -233,6 +234,7 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	conn.SetReadLimit(wsReadLimit)
 	conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		conn.SetReadDeadline(time.Now().Add(wsPongWait))
