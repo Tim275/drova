@@ -46,8 +46,7 @@ func defaultTimeout(d time.Duration) grpc.UnaryClientInterceptor {
 
 func InitSharedClients() error {
 	once.Do(func() {
-		opts := append(
-			tracing.DialOptionsWithTracing(),
+		opts := []grpc.DialOption{
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
 			grpc.WithKeepaliveParams(keepalive.ClientParameters{
 				Time:                10 * time.Second,
@@ -56,13 +55,14 @@ func InitSharedClients() error {
 			}),
 			grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"round_robin":{}}]}`),
 			grpc.WithChainUnaryInterceptor(defaultTimeout(unaryTimeout)),
-		)
+		}
+		traced := append(tracing.DialOptionsWithTracing(), opts...)
 
 		tripURL := os.Getenv("TRIP_SERVICE_URL")
 		if tripURL == "" {
 			tripURL = "dns:///trip-service:9093"
 		}
-		tc, err := grpc.NewClient(tripURL, opts...)
+		tc, err := grpc.NewClient(tripURL, traced...)
 		if err != nil {
 			initErr = fmt.Errorf("trip service dial: %w", err)
 			return
@@ -74,7 +74,7 @@ func InitSharedClients() error {
 		if driverURL == "" {
 			driverURL = "dns:///driver-service:9092"
 		}
-		dc, err := grpc.NewClient(driverURL, opts...)
+		dc, err := grpc.NewClient(driverURL, append(tracing.DriverDialOptionsWithTracing(), opts...)...)
 		if err != nil {
 			initErr = fmt.Errorf("driver service dial: %w", err)
 			return
@@ -86,7 +86,7 @@ func InitSharedClients() error {
 		if userURL == "" {
 			userURL = "dns:///user-service:9091"
 		}
-		uc, err := grpc.NewClient(userURL, opts...)
+		uc, err := grpc.NewClient(userURL, traced...)
 		if err != nil {
 			initErr = fmt.Errorf("user service dial: %w", err)
 			return
