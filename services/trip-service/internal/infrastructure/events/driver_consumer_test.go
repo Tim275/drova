@@ -122,8 +122,10 @@ func TestHandleTripCompleted_BillsOnlyCompletedTrips(t *testing.T) {
 		billed    bool
 	}{
 		{"in_progress", nil, []string{"completed"}, true},
-		{"completed", nil, nil, true}, // redelivery after a failed publish
-		{"accepted", errors.New("invalid transition"), []string{"completed"}, false},
+		{"completed", nil, nil, true},                                                   // redelivery after a failed publish
+		{"accepted", nil, []string{"driver_arrived", "in_progress", "completed"}, true}, // arrived and start got lost
+		{"in_progress", errors.New("db down"), []string{"completed"}, false},
+		{"searching", nil, nil, false},
 		{"cancelled", nil, nil, false},
 		{"paid", nil, nil, false},
 	}
@@ -143,6 +145,32 @@ func TestHandleTripCompleted_BillsOnlyCompletedTrips(t *testing.T) {
 			}
 			if billed != tc.billed || !slices.Equal(f.updated, tc.updates) {
 				t.Errorf("billed %v updates %v, want %v %v", billed, f.updated, tc.billed, tc.updates)
+			}
+		})
+	}
+}
+
+func TestBilledAmount(t *testing.T) {
+	// 2 km by road around a corner, about 1.4 km as the crow flies
+	var route tripTypes.MapboxRouteResponse
+	if err := json.Unmarshal([]byte(`{"routes":[{"distance":2000,"geometry":{"coordinates":[[6.700,51.200],[6.700,51.209],[6.7144,51.209]]}}]}`), &route); err != nil {
+		t.Fatal(err)
+	}
+	fare := &domain.RideFareModel{TotalPriceInCents: 1000, Route: &route}
+	tests := []struct {
+		name     string
+		lat, lng float64
+		want     int64
+	}{
+		{"at the destination", 51.209, 6.7144, 1000},
+		{"half way", 51.2045, 6.7072, 500},
+		{"next to the pickup", 51.2001, 6.700, 100},
+		{"no position", 0, 0, 1000},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := billedAmount(fare, tc.lat, tc.lng); got < tc.want-1 || got > tc.want+1 {
+				t.Errorf("amount %d, want %d", got, tc.want)
 			}
 		})
 	}

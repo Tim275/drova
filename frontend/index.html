@@ -2054,6 +2054,7 @@
   ];
 
   let prevSendLat = null, prevSendLng = null, prevSendTime = null;
+  let tripPos = null; // last position sent for the running trip
   function sendLocation(lat, lng, riderID) {
     const now = performance.now();
     if (driverMarker) {
@@ -2069,6 +2070,7 @@
     if (driverMap) driverMap.easeTo({ center: [lng, lat], duration: mapDuration });
     prevSendTime = now;
     prevSendLat = lat; prevSendLng = lng;
+    if (riderID) tripPos = { lat, lng };
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: 'driver.cmd.location', data: { lat, lng, rider_id: riderID } }));
   }
@@ -2076,7 +2078,7 @@
   function startSimulation(riderID, route) {
     if (simulationInterval !== null) { clearInterval(simulationInterval); simulationInterval = null; }
     simRouteIndex = 0;
-    prevSendLat = null; prevSendLng = null;
+    prevSendLat = null; prevSendLng = null; tripPos = null;
 
     const coords = (route && route.length > 1)
       ? route.map(c => [c.lat, c.lng])
@@ -2270,8 +2272,7 @@
           if (tripEndPending) {
             setTimeout(() => {
               if (ws && ws.readyState === WebSocket.OPEN && currentTripRequest) {
-                const lat = driverCurrentGPS ? driverCurrentGPS.latitude : 0;
-                const lng = driverCurrentGPS ? driverCurrentGPS.longitude : 0;
+                const { lat, lng } = tripPos || { lat: 0, lng: 0 };
                 ws.send(JSON.stringify({
                   type: 'driver.cmd.trip_end',
                   data: { trip_id: currentTripRequest.trip_id, rider_id: currentTripRequest.user_id, lat, lng }
@@ -2767,11 +2768,10 @@
     closeChatWs();
 
     if (ws && ws.readyState === WebSocket.OPEN) {
-      const endLat = driverCurrentGPS ? driverCurrentGPS.latitude : (prevSendLat || 0);
-      const endLng = driverCurrentGPS ? driverCurrentGPS.longitude : (prevSendLng || 0);
+      const { lat, lng } = tripPos || { lat: 0, lng: 0 };
       ws.send(JSON.stringify({
         type: 'driver.cmd.trip_end',
-        data: { trip_id: currentTripRequest.trip_id, rider_id: currentTripRequest.user_id, lat: endLat, lng: endLng }
+        data: { trip_id: currentTripRequest.trip_id, rider_id: currentTripRequest.user_id, lat, lng }
       }));
       setStatus('Trip ended · payment triggered. Waiting for new requests...');
       window._currentTripRoute = null;

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 
 	"drova/services/trip-service/internal/domain"
 	"drova/shared/contracts"
@@ -158,6 +159,9 @@ func (c *DriverConsumer) handleTripDeclined(ctx context.Context, data messaging.
 	return c.kafka.PublishMessage(ctx, messaging.TopicDriverNotInterested, payload)
 }
 
+// tripSteps is the order a trip runs through once a driver holds it.
+var tripSteps = []string{"accepted", "driver_arrived", "in_progress", "completed", "paid"}
+
 func (c *DriverConsumer) handleTripCompleted(ctx context.Context, payload []byte) error {
 	var msg messaging.KafkaMessage
 	if err := json.Unmarshal(payload, &msg); err != nil {
@@ -172,13 +176,14 @@ func (c *DriverConsumer) handleTripCompleted(ctx context.Context, payload []byte
 	if err != nil || trip == nil {
 		return err
 	}
-	switch trip.Status {
-	case "cancelled", "paid":
+	at := slices.Index(tripSteps, trip.Status)
+	if at < 0 || trip.Status == "paid" {
 		c.log.Warnw("trip end ignored", "trip", data.TripID, "status", trip.Status)
 		return nil
-	case "completed": // redelivery, the payment request may be missing
-	default:
-		if err := c.service.UpdateTrip(ctx, data.TripID, "completed", nil); err != nil {
+	}
+	// arrived and start are sent once and can get lost; the driver's trip end implies them
+	for _, next := range tripSteps[at+1 : slices.Index(tripSteps, "completed")+1] {
+		if err := c.service.UpdateTrip(ctx, data.TripID, next, nil); err != nil {
 			return fmt.Errorf("complete trip: %w", err)
 		}
 	}
@@ -187,28 +192,11 @@ func (c *DriverConsumer) handleTripCompleted(ctx context.Context, payload []byte
 		return nil
 	}
 
-	amount := int64(trip.Fare.TotalPriceInCents)
-	if data.ActualLat != 0 && data.ActualLng != 0 && trip.Fare.Route != nil && len(trip.Fare.Route.Routes) > 0 {
-		r := trip.Fare.Route.Routes[0]
-		if len(r.Geometry.Coordinates) > 0 {
-			pickupLng, pickupLat := r.Geometry.Coordinates[0][0], r.Geometry.Coordinates[0][1]
-			actualKm := haversineKm(pickupLat, pickupLng, data.ActualLat, data.ActualLng)
-			plannedKm := r.Distance / 1000
-			if plannedKm > 0 && actualKm < plannedKm*0.95 {
-				ratio := actualKm / plannedKm
-				if ratio < 0.1 {
-					ratio = 0.1
-				}
-				amount = int64(float64(trip.Fare.TotalPriceInCents) * ratio)
-			}
-		}
-	}
-
 	paymentData := messaging.PaymentTripData{
 		TripID:   data.TripID,
 		UserID:   trip.UserID,
 		DriverID: data.DriverID,
-		Amount:   amount,
+		Amount:   billedAmount(trip.Fare, data.ActualLat, data.ActualLng),
 		Currency: "eur",
 	}
 	paymentBytes, err := json.Marshal(paymentData)
@@ -229,6 +217,25 @@ func (c *DriverConsumer) handleTripCompleted(ctx context.Context, payload []byte
 	}
 	c.log.Infow("payment session requested", "trip", data.TripID, "amount", paymentData.Amount)
 	return nil
+}
+
+// billedAmount lowers the price when the trip ended well before the destination.
+func billedAmount(fare *domain.RideFareModel, endLat, endLng float64) int64 {
+	full := int64(fare.TotalPriceInCents)
+	if endLat == 0 || endLng == 0 || fare.Route == nil || len(fare.Route.Routes) == 0 {
+		return full
+	}
+	coords := fare.Route.Routes[0].Geometry.Coordinates
+	if len(coords) == 0 {
+		return full
+	}
+	from, to := coords[0], coords[len(coords)-1]
+	planned := haversineKm(from[1], from[0], to[1], to[0]) // both as the crow flies
+	driven := haversineKm(from[1], from[0], endLat, endLng)
+	if planned == 0 || driven >= planned*0.95 {
+		return full
+	}
+	return int64(float64(full) * max(driven/planned, 0.1))
 }
 
 func (c *DriverConsumer) handleTripCancelled(ctx context.Context, payload []byte) error {
@@ -263,8 +270,11 @@ func (c *DriverConsumer) handleStatusUpdate(status string) func(context.Context,
 			return nil
 		}
 		trip, err := c.assignedTrip(ctx, data.TripID, data.DriverID)
-		if err != nil || trip == nil || trip.Status == status { // same status: redelivery
+		if err != nil || trip == nil {
 			return err
+		}
+		if slices.Index(tripSteps, trip.Status) >= slices.Index(tripSteps, status) { // redelivery or late
+			return nil
 		}
 		return c.service.UpdateTrip(ctx, data.TripID, status, nil)
 	}
