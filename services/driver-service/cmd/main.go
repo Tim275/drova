@@ -90,7 +90,7 @@ func main() {
 	poolURL := env.GetString("POOL_URL", env.GetString("DB_URL", ""))
 	poolCfg, err := pgxpool.ParseConfig(pgxURL(poolURL))
 	if err != nil {
-		log.Fatalw("db config", zap.Error(err))
+		log.Fatalw("db config: invalid POOL_URL or DB_URL")
 	}
 	poolCfg.MaxConns = 10
 	poolCfg.MinConns = 2
@@ -194,7 +194,7 @@ func runMigrations(dbURL, migrationsPath string) error {
 func migrateOnce(migrationsPath, migrateURL string) error {
 	m, err := migrate.New("file://"+migrationsPath, migrateURL)
 	if err != nil {
-		return err
+		return logger.StripURL(err)
 	}
 	defer m.Close()
 	if err := m.Up(); err != nil && err != migrate.ErrNoChange {

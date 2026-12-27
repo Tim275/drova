@@ -13,6 +13,7 @@ import (
 	tripTypes "drova/services/trip-service/pkg/types"
 	"drova/shared/contracts"
 	"drova/shared/env"
+	"drova/shared/logger"
 	pbd "drova/shared/proto/driver"
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
@@ -82,12 +83,12 @@ func (s *service) GetRoute(ctx context.Context, pickup, destination *contracts.C
 
 	req, err := http.NewRequestWithContext(ctx, "GET", routeURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("create directions request: %w", err)
+		return nil, fmt.Errorf("create directions request: %w", logger.StripURL(err))
 	}
 	req.Header.Set("Referer", env.GetString("SERVICE_REFERER", "http://localhost:8083"))
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("directions api: %w", err)
+		return nil, fmt.Errorf("directions api: %w", logger.StripURL(err))
 	}
 	defer resp.Body.Close()
 

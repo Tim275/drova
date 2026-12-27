@@ -434,9 +434,10 @@ func (k *Kafka) consumeDLQLoop(ctx context.Context, groupID string) {
 			continue
 		}
 
-		log.Printf("DLQ: topic=%s retries=%d reason=%q failedAt=%s payload=%s",
-			dlqMsg.OriginalTopic, dlqMsg.RetryCount, dlqMsg.FailureReason,
-			dlqMsg.FailedAt.Format(time.RFC3339), string(dlqMsg.Payload))
+		// the payload stays in the topic, it carries rider names and positions
+		log.Printf("DLQ: topic=%s key=%q retries=%d reason=%q failedAt=%s",
+			dlqMsg.OriginalTopic, dlqMsg.OriginalKey, dlqMsg.RetryCount, dlqMsg.FailureReason,
+			dlqMsg.FailedAt.Format(time.RFC3339))
 
 		_ = reader.CommitMessages(ctx, msg)
 	}
