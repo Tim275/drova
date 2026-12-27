@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 type fakeTrips struct {
 	domain.TripService
 	trip        *domain.TripModel
+	updateErr   error
 	updated     []string
 	cancelledBy []string
 }
@@ -28,7 +30,7 @@ func (f *fakeTrips) GetTripByID(context.Context, string) (*domain.TripModel, err
 
 func (f *fakeTrips) UpdateTrip(_ context.Context, _, status string, _ *pbd.Driver) error {
 	f.updated = append(f.updated, status)
-	return nil
+	return f.updateErr
 }
 
 func (f *fakeTrips) CancelTrip(_ context.Context, _, userID string) error {
@@ -112,18 +114,37 @@ func TestDriverStatus_OnlyAssignedDriver(t *testing.T) {
 	}
 }
 
-func TestHandleTripCompleted_CancelledTripNotBilled(t *testing.T) {
-	f := &fakeTrips{trip: &domain.TripModel{
-		ID: "trip-1", UserID: "5", DriverID: "8", Status: "cancelled", Fare: &domain.RideFareModel{TotalPriceInCents: 1000},
-	}}
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("payment published for a cancelled trip: %v", r)
-		}
-	}()
-	ev := messaging.TripStatusEvent{TripID: "trip-1", RiderID: "5", DriverID: "8"}
-	if err := newTestConsumer(f).handleTripCompleted(context.Background(), envelope(t, "status", ev)); err != nil {
-		t.Fatal(err)
+func TestHandleTripCompleted_BillsOnlyCompletedTrips(t *testing.T) {
+	tests := []struct {
+		status    string
+		updateErr error
+		updates   []string
+		billed    bool
+	}{
+		{"in_progress", nil, []string{"completed"}, true},
+		{"completed", nil, nil, true}, // redelivery after a failed publish
+		{"accepted", errors.New("invalid transition"), []string{"completed"}, false},
+		{"cancelled", nil, nil, false},
+		{"paid", nil, nil, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.status, func(t *testing.T) {
+			f := &fakeTrips{updateErr: tc.updateErr, trip: &domain.TripModel{
+				ID: "trip-1", UserID: "5", DriverID: "8", Status: tc.status, Fare: &domain.RideFareModel{TotalPriceInCents: 1000},
+			}}
+			ev := messaging.TripStatusEvent{TripID: "trip-1", RiderID: "5", DriverID: "8"}
+			billed := false
+			err := func() error {
+				defer func() { billed = recover() != nil }()
+				return newTestConsumer(f).handleTripCompleted(context.Background(), envelope(t, "status", ev))
+			}()
+			if !errors.Is(err, tc.updateErr) {
+				t.Errorf("err %v, want %v", err, tc.updateErr)
+			}
+			if billed != tc.billed || !slices.Equal(f.updated, tc.updates) {
+				t.Errorf("billed %v updates %v, want %v %v", billed, f.updated, tc.billed, tc.updates)
+			}
+		})
 	}
 }
 

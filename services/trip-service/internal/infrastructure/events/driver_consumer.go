@@ -172,12 +172,15 @@ func (c *DriverConsumer) handleTripCompleted(ctx context.Context, payload []byte
 	if err != nil || trip == nil {
 		return err
 	}
-	if trip.Status == "cancelled" {
-		c.log.Warnw("trip end ignored, trip cancelled", "trip", data.TripID)
+	switch trip.Status {
+	case "cancelled", "paid":
+		c.log.Warnw("trip end ignored", "trip", data.TripID, "status", trip.Status)
 		return nil
-	}
-	if err := c.service.UpdateTrip(ctx, data.TripID, "completed", nil); err != nil {
-		c.log.Warnw("update completed trip", "trip", data.TripID, zap.Error(err))
+	case "completed": // redelivery, the payment request may be missing
+	default:
+		if err := c.service.UpdateTrip(ctx, data.TripID, "completed", nil); err != nil {
+			return fmt.Errorf("complete trip: %w", err)
+		}
 	}
 	if trip.Fare == nil {
 		c.log.Warnw("trip has no fare, skipping payment", "trip", data.TripID)
