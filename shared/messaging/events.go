@@ -103,6 +103,8 @@ type DLQMessage struct {
 	RetryCount    int             `json:"retry_count"`
 	FailedAt      time.Time       `json:"failed_at"`
 	Payload       json.RawMessage `json:"payload"`
+	// PayloadEncoding is "base64" when the original was not valid JSON.
+	PayloadEncoding string `json:"payload_encoding,omitempty"`
 }
 
 type RetryMessage struct {

@@ -275,6 +275,15 @@ func (k *Kafka) consumeLoop(ctx context.Context, topic, groupID string, handler 
 	})
 	defer reader.Close()
 
+	k.processMessages(ctx, reader, topic, groupID, handler)
+}
+
+type messageReader interface {
+	FetchMessage(ctx context.Context) (kafka.Message, error)
+	CommitMessages(ctx context.Context, msgs ...kafka.Message) error
+}
+
+func (k *Kafka) processMessages(ctx context.Context, reader messageReader, topic, groupID string, handler MessageHandler) {
 	const (
 		fetchBackoffInit = 1 * time.Second
 		fetchBackoffMax  = 30 * time.Second
@@ -315,23 +324,8 @@ func (k *Kafka) consumeLoop(ctx context.Context, topic, groupID string, handler 
 
 		if handlerErr != nil {
 			log.Printf("handler failed for topic %s: %v — routing to retry-1", topic, handlerErr)
-			// The retry envelope wraps the raw payload, so a failure here is a transient Kafka
-			// write error (not a malformed message). Retry a few times before committing so a
-			// brief broker blip does not silently drop the message.
-			var retryErr error
-			for attempt := 0; attempt < 3; attempt++ {
-				if retryErr = k.publishToRetry(ctx, msg, groupID, 1, handlerErr); retryErr == nil {
-					break
-				}
-				log.Printf("retry-publish attempt %d failed for topic %s: %v", attempt+1, topic, retryErr)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
-				}
-			}
-			if retryErr != nil {
-				log.Printf("retry-publish gave up for topic %s: %v — committing to avoid consumer stall", topic, retryErr)
+			if err := k.publishUntilDone(ctx, msg, groupID, 1, handlerErr); err != nil {
+				return // shutting down, offset stays uncommitted
 			}
 		}
 
@@ -353,10 +347,7 @@ func (k *Kafka) consumeRetryLoop(ctx context.Context, retryTopic, groupID string
 	k.processRetries(ctx, reader, retryTopic, nextAttempt)
 }
 
-func (k *Kafka) processRetries(ctx context.Context, reader interface {
-	FetchMessage(ctx context.Context) (kafka.Message, error)
-	CommitMessages(ctx context.Context, msgs ...kafka.Message) error
-}, retryTopic string, nextAttempt int) {
+func (k *Kafka) processRetries(ctx context.Context, reader messageReader, retryTopic string, nextAttempt int) {
 	for {
 		msg, err := reader.FetchMessage(ctx)
 		if err != nil {
@@ -402,11 +393,7 @@ func (k *Kafka) processRetries(ctx context.Context, reader interface {
 				Key:   []byte(retryMsg.OriginalKey),
 				Value: retryMsg.Payload,
 			}
-			// a later commit would pass a skipped offset, so stay here until the publish works
-			cfg := retryConfig{MaxRetries: math.MaxInt32, InitialWait: time.Second, MaxWait: 30 * time.Second}
-			if pubErr := withBackoff(ctx, cfg, func() error {
-				return k.publishToRetry(ctx, original, retryMsg.OriginalGroupID, nextAttempt, handlerErr)
-			}); pubErr != nil {
+			if err := k.publishUntilDone(ctx, original, retryMsg.OriginalGroupID, nextAttempt, handlerErr); err != nil {
 				return // shutting down, offset stays uncommitted
 			}
 		}
@@ -459,16 +446,26 @@ func (k *Kafka) consumeDLQLoop(ctx context.Context, groupID string) {
 	}
 }
 
+// publishUntilDone only fails on shutdown, a later commit would pass a skipped offset.
+func (k *Kafka) publishUntilDone(ctx context.Context, msg kafka.Message, groupID string, attempt int, failureErr error) error {
+	cfg := retryConfig{MaxRetries: math.MaxInt32, InitialWait: time.Second, MaxWait: 30 * time.Second}
+	return withBackoff(ctx, cfg, func() error {
+		return k.publishToRetry(ctx, msg, groupID, attempt, failureErr)
+	})
+}
+
 // publishToRetry routes a failed message to the appropriate retry topic.
 // attempt 1 → drova.retry.1 (1 min delay)
 // attempt 2 → drova.retry.2 (5 min delay)
 // attempt 3 → drova.retry.3 (30 min delay)
 // attempt 4+ → dead.letter.queue
+// Invalid JSON skips the retries, no handler can ever read it.
 func (k *Kafka) publishToRetry(ctx context.Context, original kafka.Message, groupID string, attempt int, failureErr error) error {
 	retryTopics := []string{TopicRetry1, TopicRetry2, TopicRetry3}
 	delays := []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute}
 
-	if attempt > len(retryTopics) {
+	broken := !json.Valid(original.Value)
+	if broken || attempt > len(retryTopics) {
 		dlq := DLQMessage{
 			OriginalTopic: original.Topic,
 			OriginalKey:   string(original.Key),
@@ -477,11 +474,15 @@ func (k *Kafka) publishToRetry(ctx context.Context, original kafka.Message, grou
 			FailedAt:      time.Now().UTC(),
 			Payload:       original.Value,
 		}
+		if broken {
+			dlq.Payload, _ = json.Marshal(original.Value) // []byte becomes base64
+			dlq.PayloadEncoding = "base64"
+		}
 		payload, err := json.Marshal(dlq)
 		if err != nil {
 			return fmt.Errorf("marshal DLQ message: %w", err)
 		}
-		log.Printf("max retries exceeded for topic %s — sending to DLQ", original.Topic)
+		log.Printf("sending message from topic %s to DLQ (retries=%d, valid json=%t)", original.Topic, dlq.RetryCount, !broken)
 		return k.PublishMessage(ctx, TopicDeadLetterQueue, payload)
 	}
 

@@ -26,20 +26,3 @@ func (s *PgStore) Upsert(ctx context.Context, d *pb.Driver) error {
 	)
 	return err
 }
-
-func (s *PgStore) GetAll(ctx context.Context) ([]*pb.Driver, error) {
-	rows, err := s.db.Query(ctx,
-		`SELECT id, name, package_slug, car_plate, profile_picture FROM drivers`,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var drivers []*pb.Driver
-	for rows.Next() {
-		d := &pb.Driver{}
-		_ = rows.Scan(&d.Id, &d.Name, &d.PackageSlug, &d.CarPlate, &d.ProfilePicture)
-		drivers = append(drivers, d)
-	}
-	return drivers, nil
-}
