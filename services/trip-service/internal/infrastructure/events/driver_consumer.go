@@ -74,30 +74,37 @@ func (c *DriverConsumer) handleTripAccepted(ctx context.Context, data messaging.
 		CarPlate:       data.Driver.CarPlate,
 	}
 
+	trip, err := c.service.GetTripByID(ctx, data.TripID)
+	if err != nil {
+		return fmt.Errorf("get trip: %w", err)
+	}
+
 	if err := c.service.UpdateTrip(ctx, data.TripID, "accepted", driver); err != nil {
 		return fmt.Errorf("update trip: %w", err)
 	}
 
-	payload := struct {
-		messaging.DriverInfo
-		TripID string `json:"trip_id"`
-	}{DriverInfo: data.Driver, TripID: data.TripID}
-	driverData, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("marshal driver: %w", err)
-	}
-
-	notification := messaging.KafkaMessage{
-		Type:    contracts.TripEventDriverAssigned,
-		OwnerID: data.RiderID,
-		Data:    driverData,
-	}
-	notifyPayload, err := json.Marshal(notification)
+	notifyPayload, err := driverAssigned(trip, data)
 	if err != nil {
 		return fmt.Errorf("marshal notification: %w", err)
 	}
 
 	return c.kafka.PublishMessage(ctx, messaging.TopicTripDriverAssigned, notifyPayload)
+}
+
+// driverAssigned addresses the trip's rider; data.RiderID is client input.
+func driverAssigned(trip *domain.TripModel, data messaging.DriverTripResponseData) ([]byte, error) {
+	driverData, err := json.Marshal(struct {
+		messaging.DriverInfo
+		TripID string `json:"trip_id"`
+	}{DriverInfo: data.Driver, TripID: data.TripID})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(messaging.KafkaMessage{
+		Type:    contracts.TripEventDriverAssigned,
+		OwnerID: trip.UserID,
+		Data:    driverData,
+	})
 }
 
 func (c *DriverConsumer) handleTripDeclined(ctx context.Context, data messaging.DriverTripResponseData) error {
@@ -106,6 +113,10 @@ func (c *DriverConsumer) handleTripDeclined(ctx context.Context, data messaging.
 	trip, err := c.service.GetTripByID(ctx, data.TripID)
 	if err != nil || trip == nil {
 		return fmt.Errorf("get trip: %w", err)
+	}
+	if trip.Status != "searching" {
+		c.log.Warnw("decline ignored, trip not searching", "trip", data.TripID, "status", trip.Status)
+		return nil
 	}
 
 	if trip.Fare == nil || trip.Fare.Route == nil || len(trip.Fare.Route.Routes) == 0 || len(trip.Fare.Route.Routes[0].Geometry.Coordinates) == 0 {
@@ -123,7 +134,7 @@ func (c *DriverConsumer) handleTripDeclined(ctx context.Context, data messaging.
 
 	event := messaging.TripCreatedEvent{
 		TripID:           data.TripID,
-		UserID:           data.RiderID,
+		UserID:           trip.UserID,
 		PackageSlug:      trip.Fare.PackageSlug,
 		Pickup:           pickup,
 		Destination:      dest,
@@ -137,7 +148,7 @@ func (c *DriverConsumer) handleTripDeclined(ctx context.Context, data messaging.
 	}
 	msg := messaging.KafkaMessage{
 		Type:    messaging.TopicDriverNotInterested,
-		OwnerID: data.RiderID,
+		OwnerID: trip.UserID,
 		Data:    eventData,
 	}
 	payload, err := json.Marshal(msg)
@@ -157,13 +168,16 @@ func (c *DriverConsumer) handleTripCompleted(ctx context.Context, payload []byte
 		return fmt.Errorf("unmarshal status event: %w", err)
 	}
 
+	trip, err := c.assignedTrip(ctx, data.TripID, data.DriverID)
+	if err != nil || trip == nil {
+		return err
+	}
+	if trip.Status == "cancelled" {
+		c.log.Warnw("trip end ignored, trip cancelled", "trip", data.TripID)
+		return nil
+	}
 	if err := c.service.UpdateTrip(ctx, data.TripID, "completed", nil); err != nil {
 		c.log.Warnw("update completed trip", "trip", data.TripID, zap.Error(err))
-	}
-
-	trip, err := c.service.GetTripByID(ctx, data.TripID)
-	if err != nil || trip == nil {
-		return fmt.Errorf("get trip for payment: %w", err)
 	}
 	if trip.Fare == nil {
 		c.log.Warnw("trip has no fare, skipping payment", "trip", data.TripID)
@@ -189,7 +203,7 @@ func (c *DriverConsumer) handleTripCompleted(ctx context.Context, payload []byte
 
 	paymentData := messaging.PaymentTripData{
 		TripID:   data.TripID,
-		UserID:   data.RiderID,
+		UserID:   trip.UserID,
 		DriverID: data.DriverID,
 		Amount:   amount,
 		Currency: "eur",
@@ -200,7 +214,7 @@ func (c *DriverConsumer) handleTripCompleted(ctx context.Context, payload []byte
 	}
 	paymentMsg := messaging.KafkaMessage{
 		Type:    messaging.TopicPaymentCreateSession,
-		OwnerID: data.RiderID,
+		OwnerID: trip.UserID,
 		Data:    paymentBytes,
 	}
 	paymentPayload, err := json.Marshal(paymentMsg)
@@ -225,7 +239,12 @@ func (c *DriverConsumer) handleTripCancelled(ctx context.Context, payload []byte
 		c.log.Warnw("handleTripCancelled: unmarshal data", "err", err)
 		return nil
 	}
-	return c.service.CancelTrip(ctx, data.TripID)
+	// only the sender's own ID comes from the JWT, the other one is client input
+	actorID := data.RiderID
+	if msg.Type == contracts.TripEventCancelledByDriver {
+		actorID = data.DriverID
+	}
+	return c.service.CancelTrip(ctx, data.TripID, actorID)
 }
 
 func (c *DriverConsumer) handleStatusUpdate(status string) func(context.Context, []byte) error {
@@ -240,6 +259,26 @@ func (c *DriverConsumer) handleStatusUpdate(status string) func(context.Context,
 			c.log.Warnw("handleStatusUpdate: unmarshal data", "status", status, "err", err)
 			return nil
 		}
+		trip, err := c.assignedTrip(ctx, data.TripID, data.DriverID)
+		if err != nil || trip == nil || trip.Status == status { // same status: redelivery
+			return err
+		}
 		return c.service.UpdateTrip(ctx, data.TripID, status, nil)
 	}
+}
+
+// assignedTrip returns nil without error if driverID is not the trip's driver.
+func (c *DriverConsumer) assignedTrip(ctx context.Context, tripID, driverID string) (*domain.TripModel, error) {
+	trip, err := c.service.GetTripByID(ctx, tripID)
+	if err != nil {
+		return nil, fmt.Errorf("get trip: %w", err)
+	}
+	if trip.DriverID == "" {
+		return nil, fmt.Errorf("trip %s has no driver yet", tripID) // accept may still be in flight
+	}
+	if trip.DriverID != driverID {
+		c.log.Warnw("status from unassigned driver", "trip", tripID, "driver", driverID)
+		return nil, nil
+	}
+	return trip, nil
 }

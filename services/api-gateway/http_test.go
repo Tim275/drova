@@ -8,6 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"drova/services/api-gateway/grpc_clients"
+	pbt "drova/shared/proto/trip"
+
+	"go.uber.org/zap"
+	"google.golang.org/grpc"
 )
 
 // ── handleHealth ──────────────────────────────────────────────────────────────
@@ -169,6 +176,55 @@ func TestHandleTripPreview_EmptyBody_Returns400(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("want 400, got %d", w.Code)
+	}
+}
+
+type identityTripClient struct {
+	pbt.TripServiceClient
+	userID string
+}
+
+func (f *identityTripClient) PreviewTrip(_ context.Context, in *pbt.PreviewTripRequest, _ ...grpc.CallOption) (*pbt.PreviewTripResponse, error) {
+	f.userID = in.GetUserID()
+	return &pbt.PreviewTripResponse{}, nil
+}
+
+func (f *identityTripClient) CreateTrip(_ context.Context, in *pbt.CreateTripRequest, _ ...grpc.CallOption) (*pbt.CreateTripResponse, error) {
+	f.userID = in.GetUserID()
+	return &pbt.CreateTripResponse{}, nil
+}
+
+func TestTripRoutes_UserIDComesFromToken(t *testing.T) {
+	jwtSecret = testSecret
+	grpc_clients.InitBreakers(zap.NewNop().Sugar())
+	fake := &identityTripClient{}
+	prev := grpc_clients.TripClient
+	grpc_clients.TripClient = fake
+	t.Cleanup(func() { grpc_clients.TripClient = prev })
+
+	tests := []struct {
+		path    string
+		handler http.HandlerFunc
+		body    string
+	}{
+		{"/trip/preview", handleTripPreview, `{"userID":"999"}`},
+		{"/trip/start", handleTripStart, `{"rideFareID":"f1","userID":"999"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			fake.userID = ""
+			r := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
+			r.Header.Set("Authorization", "Bearer "+makeTestToken(t, testSecret, 42, time.Hour))
+			w := httptest.NewRecorder()
+			requireAuth(tt.handler)(w, r)
+
+			if w.Code != http.StatusCreated {
+				t.Fatalf("want 201, got %d", w.Code)
+			}
+			if fake.userID != "42" {
+				t.Errorf("want userID 42 from token, got %q", fake.userID)
+			}
+		})
 	}
 }
 

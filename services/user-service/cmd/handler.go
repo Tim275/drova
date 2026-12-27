@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"drova/services/user-service/internal/domain"
 	"drova/services/user-service/internal/middleware"
 	"drova/shared/env"
 
@@ -24,16 +23,8 @@ func secureCookie() bool {
 	return env.GetString("ENVIRONMENT", "development") != "development"
 }
 
-type registerRequest struct {
-	DisplayName string      `json:"display_name" validate:"required,min=2,max=50"`
-	Email       string      `json:"email"        validate:"required,email"`
-	Phone       string      `json:"phone"        validate:"required,min=7,max=20,phone"`
-	Password    string      `json:"password"     validate:"required,min=8,strongpassword"`
-	Role        domain.Role `json:"role"         validate:"required,oneof=rider driver"`
-}
-
 func (app *application) handleRegister(w http.ResponseWriter, r *http.Request) {
-	var req registerRequest
+	var req middleware.Registration
 	if err := middleware.ReadJSON(r, &req); err != nil {
 		middleware.WriteError(w, http.StatusBadRequest, "invalid json")
 		return

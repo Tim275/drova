@@ -1,6 +1,9 @@
 package middleware
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestIsStrongPassword(t *testing.T) {
 	cases := []struct {
@@ -36,5 +39,25 @@ func TestPhoneRegex(t *testing.T) {
 		if phoneRx.MatchString(p) {
 			t.Errorf("expected %q to be invalid", p)
 		}
+	}
+}
+
+func TestRegistration_Valid(t *testing.T) {
+	ok := Registration{DisplayName: "Max Muster", Email: "max@example.com", Phone: "+491234567890", Password: "Passw0rd", Role: "driver"}
+	if !ok.Valid() {
+		t.Fatal("valid registration rejected")
+	}
+	ok.Phone = "123456"
+	if !ok.Valid() {
+		t.Fatal("shortest phone the pattern allows rejected")
+	}
+	ok.Role = "admin"
+	if ok.Valid() {
+		t.Fatal("role admin accepted")
+	}
+	ok.Role = "driver"
+	ok.Password = "Aa1" + strings.Repeat("x", 70)
+	if ok.Valid() {
+		t.Fatal("password longer than bcrypt's 72 bytes accepted")
 	}
 }

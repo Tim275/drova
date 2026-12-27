@@ -105,10 +105,16 @@ func handleTripStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to parse JSON data", http.StatusBadRequest)
 		return
 	}
+	claims := claimsFromContext(r.Context())
+	if claims == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	userID := fmt.Sprintf("%d", claims.UserID)
 
 	var tripID string
 	_, err := grpc_clients.TripBreaker.Execute(func() (interface{}, error) {
-		trip, err := grpc_clients.TripClient.CreateTrip(r.Context(), reqBody.toProto())
+		trip, err := grpc_clients.TripClient.CreateTrip(r.Context(), reqBody.toProto(userID))
 		if err != nil {
 			return nil, err
 		}
@@ -137,11 +143,17 @@ func handleTripPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to parse JSON data", http.StatusBadRequest)
 		return
 	}
+	claims := claimsFromContext(r.Context())
+	if claims == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	userID := fmt.Sprintf("%d", claims.UserID)
 
 	var result interface{}
 	var businessErr error
 	_, err := grpc_clients.TripBreaker.Execute(func() (interface{}, error) {
-		preview, err := grpc_clients.TripClient.PreviewTrip(r.Context(), reqBody.toProto())
+		preview, err := grpc_clients.TripClient.PreviewTrip(r.Context(), reqBody.toProto(userID))
 		if err != nil {
 			if !grpc_clients.IsBreakerError(err) {
 				businessErr = err

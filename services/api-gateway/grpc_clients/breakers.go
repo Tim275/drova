@@ -75,6 +75,11 @@ func newBreaker(name string, log *zap.SugaredLogger) *gobreaker.CircuitBreaker {
 		ReadyToTrip: func(counts gobreaker.Counts) bool {
 			return counts.ConsecutiveFailures >= 10 // high threshold for local dev
 		},
+		// only outages count: every other code can be provoked by a single caller
+		IsSuccessful: func(err error) bool {
+			c := status.Code(err)
+			return c != codes.Unavailable && c != codes.DeadlineExceeded
+		},
 		OnStateChange: func(name string, from, to gobreaker.State) {
 			log.Warnw("circuit breaker state changed", "service", name, "from", from, "to", to)
 		},

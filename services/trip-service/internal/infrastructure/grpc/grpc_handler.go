@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -133,21 +134,32 @@ func (h *gRPCHandler) GetTripsByDriver(ctx context.Context, req *pb.GetTripsRequ
 	return &pb.DriverTripsResponse{Trips: items}, nil
 }
 
-func (h *gRPCHandler) RateTrip(ctx context.Context, req *pb.RateTripRequest) (*pb.RateTripResponse, error) {
-	userID := ""
+// callerID is set by the api-gateway from the verified JWT.
+func callerID(ctx context.Context) string {
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
 		if v := md.Get("user-id"); len(v) > 0 {
-			userID = v[0]
+			return v[0]
 		}
 	}
-	if err := h.service.RateTrip(ctx, req.GetTripID(), userID, int(req.GetRating())); err != nil {
+	return ""
+}
+
+func (h *gRPCHandler) RateTrip(ctx context.Context, req *pb.RateTripRequest) (*pb.RateTripResponse, error) {
+	if err := h.service.RateTrip(ctx, req.GetTripID(), callerID(ctx), int(req.GetRating())); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "rate trip: %v", err)
 	}
 	return &pb.RateTripResponse{}, nil
 }
 
 func (h *gRPCHandler) CancelTrip(ctx context.Context, req *pb.CancelTripRequest) (*pb.CancelTripResponse, error) {
-	if err := h.service.CancelTrip(ctx, req.GetTripID()); err != nil {
+	userID := callerID(ctx)
+	if userID == "" {
+		return nil, status.Error(codes.Unauthenticated, "cancel trip: missing user-id")
+	}
+	if err := h.service.CancelTrip(ctx, req.GetTripID(), userID); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, status.Errorf(codes.NotFound, "cancel trip: %v", err)
+		}
 		return nil, status.Errorf(codes.Internal, "cancel trip: %v", err)
 	}
 	return &pb.CancelTripResponse{}, nil

@@ -1466,7 +1466,10 @@
         updateLiveRoute(d.lat, d.lng);
       } else if (msg.type === 'error') {
         const errMsg = (msg.data && msg.data.message) ? msg.data.message : 'Action failed, please retry';
-        setTripStatus('Error', errMsg, false);
+        // a rejected cancel leaves the trip running: bring it back so it can be retried
+        const retry = errMsg.startsWith('Cancel failed') && cancelledTrip;
+        if (retry) { ({ activeTripID, activeTripDriverID } = cancelledTrip); cancelledTrip = null; }
+        setTripStatus('Error', errMsg, !!retry);
       } else if (msg.type === 'payment.event.session_created') {
         const d = msg.data;
         const drv = window.lastAssignedDriver || {};
@@ -1909,6 +1912,8 @@
   let currentTripRequest = null;
   let activeTripID = null;
   let activeTripDriverID = null;
+  let cancelledTrip = null;    // rider: trip as it was before an unconfirmed cancel
+  let cancelledRequest = null; // driver: same
   let activeTripRiderID = null;
   let selectedRating = 0;
   let plannedRouteCoords = null;
@@ -2222,6 +2227,22 @@
         setStatus('Trip completed · payment triggered. Waiting for new requests...');
       } else if (msg.type === 'error') {
         const errMsg = (msg.data && msg.data.message) ? msg.data.message : 'Action failed, please retry';
+        if (errMsg.startsWith('Cancel failed') && cancelledRequest) {
+          // the trip is still running: bring it back so the cancel can be retried
+          currentTripRequest = cancelledRequest.request;
+          window._currentTripRoute = currentTripRequest.route || [];
+          window._currentTripRiderID = currentTripRequest.user_id;
+          TRIP_PHASE_BUTTONS.forEach((id, i) => { document.getElementById(id).style.display = cancelledRequest.buttons[i]; });
+          document.getElementById('tripStatusActions').style.display = 'block';
+          document.getElementById('chatBtnDriver').style.display = 'block';
+          cancelledRequest = null;
+        } else if (errMsg === 'Trip is not assigned to you') {
+          document.getElementById('tripRequest').style.display = 'none';
+          document.getElementById('tripStatusActions').style.display = 'none';
+          document.getElementById('chatBtnDriver').style.display = 'none';
+          currentTripRequest = null;
+          activeTripID = null;
+        }
         setStatus('Error: ' + errMsg);
       }
     };
@@ -2402,6 +2423,7 @@
     document.getElementById('tripRequest').style.display = 'none';
     document.getElementById('tripStatusActions').style.display = 'block';
     document.getElementById('driverTripStatusLabel').textContent = 'Driving to pickup';
+    document.getElementById('btnTripCancel').style.display = 'block';
     document.getElementById('btnArrived').style.display = 'block';
     document.getElementById('btnTripStart').style.display = 'none';
     document.getElementById('btnTripEnd').style.display = 'none';
@@ -2463,6 +2485,7 @@
       ? '\n\nThe driver has already arrived — a cancellation fee may apply.'
       : (activeTripDriverID ? '\n\nA driver is on the way — a cancellation fee may apply.' : '');
     if (!confirm('Cancel this ride?' + feeWarn)) return;
+    cancelledTrip = { activeTripID, activeTripDriverID };
     ws.send(JSON.stringify({
       type: 'trip.cmd.cancel',
       data: { trip_id: activeTripID, driver_id: activeTripDriverID || '' }
@@ -2724,6 +2747,7 @@
     }));
     document.getElementById('driverTripStatusLabel').textContent = 'Trip in progress';
     document.getElementById('btnTripStart').style.display = 'none';
+    document.getElementById('btnTripCancel').style.display = 'none';
     document.getElementById('btnTripEnd').style.display = 'block';
     setStatus('Trip in progress — simulating route...');
     stopPreTripTracking(); // clears locationWatchId + preTripLocationTimer
@@ -2761,9 +2785,15 @@
     }
   }
 
+  const TRIP_PHASE_BUTTONS = ['btnArrived', 'btnTripStart', 'btnTripEnd'];
+
   function driverCancelTrip() {
     if (!currentTripRequest || !ws || ws.readyState !== WebSocket.OPEN) { setStatus('Reconnecting — please retry'); return; }
     if (!confirm('Cancel this trip?')) return;
+    cancelledRequest = {
+      request: currentTripRequest,
+      buttons: TRIP_PHASE_BUTTONS.map(id => document.getElementById(id).style.display)
+    };
     ws.send(JSON.stringify({
       type: 'driver.cmd.trip_cancel',
       data: { trip_id: currentTripRequest.trip_id, rider_id: currentTripRequest.user_id }
