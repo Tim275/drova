@@ -320,6 +320,9 @@ func (r *pgRepository) GetTripsByUser(ctx context.Context, userID string) ([]*do
 		}
 		trips = append(trips, &t)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read user trips: %w", err)
+	}
 	return trips, nil
 }
 
@@ -357,6 +360,9 @@ func (r *pgRepository) GetTripsByDriver(ctx context.Context, driverID string) ([
 			}
 		}
 		trips = append(trips, &t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read driver trips: %w", err)
 	}
 	return trips, nil
 }

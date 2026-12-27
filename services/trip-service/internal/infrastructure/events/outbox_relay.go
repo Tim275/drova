@@ -83,6 +83,10 @@ func (r *OutboxRelay) drain(ctx context.Context) {
 		batch = append(batch, e)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		r.log.Warnw("outbox read", zap.Error(err))
+		return
+	}
 
 	for _, e := range batch {
 		if err := r.kafka.PublishMessage(ctx, e.topic, e.payload); err != nil {
