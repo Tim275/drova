@@ -259,7 +259,7 @@ jobs:
           # Authenticated Active Scan: als rider einloggen, Bearer-Token via Hook
           # in JEDEN Request injizieren → scannt auch die Wege HINTER dem Login.
           # Aktiver Angriff (SQLi/XSS/Path-Traversal) gegen den wegwerfbaren k3d.
-          # -I + || true → informierend, blockt nie.
+          # -I: Funde blockieren nicht, ein kaputter Scan schon.
           TOKEN=$(curl -sf -u "rider@drova.local:Test1234!" \
             -X POST http://localhost:8081/v1/auth/token | jq -r '.data.token // .token // empty')
           cp tests/security/auth_hook.py zap-report/auth_hook.py
@@ -272,7 +272,7 @@ jobs:
             -r zap-full-report.html \
             -J zap-full-report.json \
             --hook=/zap/wrk/auth_hook.py \
-            -I || true
+            -I
 
       - name: Upload ZAP report
         if: always()
