@@ -48,6 +48,20 @@ func NewTripConsumer(kafka *messaging.Kafka, service domain.DriverServicer, rdb 
 	}
 }
 
+// acceptedTTL is longer than any trip; it frees a driver whose trip end never arrived.
+const acceptedTTL = 6 * time.Hour
+
+func acceptedKey(tripID string) string { return "drv:accepted:" + tripID }
+
+// DrivesTrip reports whether the driver accepted the trip they are busy with.
+func (c *TripConsumer) DrivesTrip(ctx context.Context, tripID, driverID string) bool {
+	val, err := c.rdb.Get(ctx, acceptedKey(tripID)).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		c.log.Warnw("read accepted trip", "trip", tripID, "driver", driverID, "err", err)
+	}
+	return val == driverID
+}
+
 func geoKey(packageSlug string) string { return "drova:drivers:geo:" + packageSlug }
 func driverKey(driverID string) string { return "drova:driver:" + driverID }
 
@@ -159,6 +173,7 @@ func (c *TripConsumer) startResponseTimer(ctx context.Context, tripID, driverID 
 	}
 	if pi.driverID != driverID {
 		c.pending.Store(tripID, pi) // restore — different driver owns this entry
+		c.service.ClearBusy(context.Background(), driverID, tripID)
 		return
 	}
 	c.log.Infow("driver timed out", "driver", driverID, "trip", tripID)
@@ -167,7 +182,10 @@ func (c *TripConsumer) startResponseTimer(ctx context.Context, tripID, driverID 
 	bgCtx := context.Background()
 	c.service.ClearBusy(bgCtx, driverID, tripID)
 	event.ExcludeDriverIDs = append(event.ExcludeDriverIDs, driverID)
-	_ = c.publishRetry(bgCtx, event)
+	if err := c.publishRetry(bgCtx, event); err != nil {
+		c.log.Warnw("publish driver retry failed, queuing trip", "trip", tripID, "err", err)
+		c.waitingStore(bgCtx, event)
+	}
 	pi.cancel() // release context resources after cleanup
 }
 
@@ -188,7 +206,8 @@ func (c *TripConsumer) ExtendTimerForDriver(parentCtx context.Context, tripID, d
 	}
 	pi.cancel() // stop old timer goroutine
 	c.log.Infow("timer extended on driver reconnect", "driver", driverID, "trip", tripID)
-	c.spawnTimer(parentCtx, pi.event, driverID)
+	// parentCtx is the RegisterDriver request, which ends right after this call
+	c.spawnTimer(context.WithoutCancel(parentCtx), pi.event, driverID)
 	// Re-send the trip request after a short delay so the driver's Redis pub/sub
 	// subscription is active before the Kafka notification arrives.
 	event := pi.event
@@ -221,6 +240,10 @@ func (c *TripConsumer) handleDriverResponse(ctx context.Context, payload []byte)
 	if msg.Type == "driver.cmd.trip_decline" {
 		c.service.ClearBusy(ctx, data.Driver.ID, data.TripID)
 		return nil
+	}
+	c.waitingDelete(ctx, data.TripID) // an accepted trip must not be offered again
+	if err := c.rdb.Set(ctx, acceptedKey(data.TripID), data.Driver.ID, acceptedTTL).Err(); err != nil {
+		c.log.Warnw("store accepted trip", "trip", data.TripID, "driver", data.Driver.ID, "err", err)
 	}
 	if c.sim != nil && c.autoDrive && accepted != nil {
 		startLat, startLng := c.driverPos(ctx, data.Driver.ID, accepted.PackageSlug)
@@ -320,6 +343,9 @@ func (c *TripConsumer) TryMatchWaiting(ctx context.Context, packageSlug string, 
 		return
 	}
 	for _, tripID := range tripIDs {
+		if _, offered := c.pending.Load(tripID); offered {
+			continue // a driver is deciding right now
+		}
 		event := c.waitingClaim(ctx, tripID)
 		if event == nil {
 			// TTL expired or claimed by another instance — clean up set

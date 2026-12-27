@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -19,18 +20,17 @@ import (
 type mockStore struct {
 	existing   *domain.Payment
 	saveCalled bool
+	saveErr    error
+	getErr     error
 }
 
 func (m *mockStore) GetByTripID(_ context.Context, _ string) (*domain.Payment, error) {
-	if m.existing != nil {
-		return m.existing, nil
-	}
-	return nil, errors.New("not found")
+	return m.existing, m.getErr
 }
 
 func (m *mockStore) Save(_ context.Context, _ *domain.Payment) error {
 	m.saveCalled = true
-	return nil
+	return m.saveErr
 }
 
 func (m *mockStore) MarkSuccess(_ context.Context, _ string, _ time.Time) error { return nil }
@@ -70,6 +70,13 @@ func buildRawMessage(tripID, userID string, amount int64) []byte {
 	return raw
 }
 
+// every publish on this client fails with io.ErrClosedPipe
+func closedKafka() *messaging.Kafka {
+	k := messaging.NewKafka([]string{"127.0.0.1:1"})
+	k.Close()
+	return k
+}
+
 // --- tests ---
 
 // Kafka redelivers the same trip.event.completed twice.
@@ -107,7 +114,7 @@ func TestHandleCreateSession_Idempotency(t *testing.T) {
 // Uses a mock kafka=nil so we only test up to the publish step;
 // the publish itself would need a real broker (integration test territory).
 func TestHandleCreateSession_FirstTime_CallsStripe(t *testing.T) {
-	store := &mockStore{} // existing == nil → GetByTripID returns error → no duplicate
+	store := &mockStore{} // existing == nil → no duplicate
 	svc := &mockService{}
 
 	c := &TripConsumer{
@@ -130,5 +137,53 @@ func TestHandleCreateSession_FirstTime_CallsStripe(t *testing.T) {
 	}
 	if !store.saveCalled {
 		t.Error("Save must be called after Stripe session is created")
+	}
+}
+
+// Row saved but the publish failed: the redelivery must publish again.
+func TestHandleCreateSession_PendingSession_Republishes(t *testing.T) {
+	store := &mockStore{existing: &domain.Payment{
+		TripID:          "trip-123",
+		StripeSessionID: "sess_existing",
+		Status:          types.PaymentStatusPending,
+	}}
+	svc := &mockService{}
+	c := &TripConsumer{kafka: closedKafka(), service: svc, store: store, log: zap.NewNop().Sugar()}
+
+	err := c.handleCreateSession(context.Background(), buildRawMessage("trip-123", "42", 1500))
+
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("want a publish attempt, got: %v", err)
+	}
+	if svc.called || store.saveCalled {
+		t.Error("republish must not create or save a second session")
+	}
+}
+
+// An unsaved session must not reach the rider: the payment could never be marked.
+func TestHandleCreateSession_SaveFailure_DoesNotPublish(t *testing.T) {
+	saveErr := errors.New("db down")
+	c := &TripConsumer{kafka: closedKafka(), service: &mockService{}, store: &mockStore{saveErr: saveErr}, log: zap.NewNop().Sugar()}
+
+	err := c.handleCreateSession(context.Background(), buildRawMessage("trip-456", "99", 2000))
+
+	if !errors.Is(err, saveErr) {
+		t.Fatalf("want the save error so the message is retried, got: %v", err)
+	}
+}
+
+// A failed lookup must not count as "no payment yet": the rider could pay twice.
+func TestHandleCreateSession_LookupFailure_DoesNotCreateSession(t *testing.T) {
+	getErr := errors.New("db down")
+	svc := &mockService{}
+	c := &TripConsumer{kafka: closedKafka(), service: svc, store: &mockStore{getErr: getErr}, log: zap.NewNop().Sugar()}
+
+	err := c.handleCreateSession(context.Background(), buildRawMessage("trip-123", "42", 1500))
+
+	if !errors.Is(err, getErr) {
+		t.Fatalf("want the lookup error so the message is retried, got: %v", err)
+	}
+	if svc.called {
+		t.Error("Stripe must not be called when the lookup failed")
 	}
 }

@@ -35,8 +35,9 @@ func (h *driverGrpcHandler) RegisterDriver(ctx context.Context, req *pb.Register
 
 	busyTripID := h.service.GetBusyTripID(ctx, req.GetDriverID())
 	if busyTripID != "" {
-		if !h.consumer.ExtendTimerForDriver(ctx, busyTripID, req.GetDriverID()) {
-			// No pending timer — service restarted or trip already resolved.
+		if !h.consumer.ExtendTimerForDriver(ctx, busyTripID, req.GetDriverID()) &&
+			!h.consumer.DrivesTrip(ctx, busyTripID, req.GetDriverID()) {
+			// No pending timer and no accepted trip: the service restarted during the offer.
 			// Clear stale busy state so the driver is immediately available.
 			h.service.ClearBusy(ctx, req.GetDriverID(), busyTripID)
 			busyTripID = ""

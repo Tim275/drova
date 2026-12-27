@@ -38,5 +38,12 @@ func (c *PaymentConsumer) handlePaymentSuccess(ctx context.Context, raw []byte) 
 
 	c.log.Infow("trip paid", "trip", payload.TripID, "user", payload.UserID)
 
-	return c.service.UpdateTrip(ctx, payload.TripID, "paid", nil)
+	if err := c.service.UpdateTrip(ctx, payload.TripID, "paid", nil); err != nil {
+		// redelivery: the trip is already paid
+		if trip, getErr := c.service.GetTripByID(ctx, payload.TripID); getErr == nil && trip.Status == "paid" {
+			return nil
+		}
+		return err
+	}
+	return nil
 }

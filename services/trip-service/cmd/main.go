@@ -173,7 +173,9 @@ func main() {
 	case <-ctx.Done():
 	}
 
+	cancel()
 	kafka.Wait()
+	time.AfterFunc(10*time.Second, grpcSrv.Stop)
 	grpcSrv.GracefulStop()
 }
 
