@@ -2172,6 +2172,7 @@
             .addTo(driverMap);
           setStatus(`Online as ${d.packageSlug} driver · Getting location...`);
         }
+        if (d.busyWithTripId && !currentTripRequest) restoreDriverTrip(d.busyWithTripId);
       } else if (msg.type === 'driver.cmd.trip_request') {
         currentTripRequest = msg.data;
         renderTripOnDriverMap(msg.data);
@@ -2411,6 +2412,33 @@
     setStatus('Trip accepted · drive to the pickup, then tap "I\'m here"');
     activeTripID = currentTripRequest.trip_id;
     document.getElementById('chatBtnDriver').style.display = 'block';
+    saveDriverTrip();
+  }
+
+  // the running trip survives a page reload, or the driver could never end it
+  const DRIVER_TRIP_BUTTONS = ['btnArrived', 'btnTripStart', 'btnTripEnd', 'btnTripCancel'];
+
+  function saveDriverTrip() {
+    sessionStorage.setItem('driverTrip', JSON.stringify({
+      request: currentTripRequest,
+      label: document.getElementById('driverTripStatusLabel').textContent,
+      buttons: DRIVER_TRIP_BUTTONS.map(id => document.getElementById(id).style.display),
+    }));
+  }
+
+  function restoreDriverTrip(tripID) {
+    const saved = JSON.parse(sessionStorage.getItem('driverTrip') || 'null');
+    if (!saved || saved.request.trip_id !== tripID) return;
+    currentTripRequest = saved.request;
+    activeTripID = tripID;
+    window._currentTripRoute = saved.request.route || [];
+    window._currentTripRiderID = saved.request.user_id;
+    DRIVER_TRIP_BUTTONS.forEach((id, i) => { document.getElementById(id).style.display = saved.buttons[i]; });
+    document.getElementById('driverTripStatusLabel').textContent = saved.label;
+    document.getElementById('tripStatusActions').style.display = 'block';
+    document.getElementById('chatBtnDriver').style.display = 'block';
+    renderTripOnDriverMap(saved.request);
+    setStatus('Trip resumed · ' + saved.label);
   }
 
   function declineTrip() {
@@ -2716,6 +2744,7 @@
     document.getElementById('driverTripStatusLabel').textContent = 'Arrived at pickup';
     document.getElementById('btnArrived').style.display = 'none';
     document.getElementById('btnTripStart').style.display = 'block';
+    saveDriverTrip();
     setStatus('At pickup. Waiting for rider...');
   }
 
@@ -2728,6 +2757,7 @@
     document.getElementById('driverTripStatusLabel').textContent = 'Trip in progress';
     document.getElementById('btnTripStart').style.display = 'none';
     document.getElementById('btnTripEnd').style.display = 'block';
+    saveDriverTrip();
     setStatus('Trip in progress — simulating route...');
     stopPreTripTracking(); // clears locationWatchId + preTripLocationTimer
     const route = window._currentTripRoute || [];
