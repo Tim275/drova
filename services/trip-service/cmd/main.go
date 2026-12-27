@@ -76,7 +76,7 @@ func main() {
 	poolURL := env.GetString("POOL_URL", env.GetString("DB_URL", ""))
 	poolCfg, err := pgxpool.ParseConfig(pgxURL(poolURL))
 	if err != nil {
-		log.Fatalw("db config", zap.Error(err))
+		log.Fatalw("db config: invalid POOL_URL or DB_URL")
 	}
 	poolCfg.MaxConns = 10
 	poolCfg.MinConns = 2
@@ -116,7 +116,7 @@ func main() {
 		log.Fatalw("listen failed", zap.Error(err))
 	}
 
-	grpcSrv := grpcserver.NewServer(append(tracing.WithTracingInterceptors(),
+	grpcSrv := grpcserver.NewServer(append(tracing.ServerOptions(log),
 		grpcserver.KeepaliveParams(keepalive.ServerParameters{
 			MaxConnectionIdle: 30 * time.Second,
 			Time:              20 * time.Second,
@@ -173,7 +173,9 @@ func main() {
 	case <-ctx.Done():
 	}
 
+	cancel()
 	kafka.Wait()
+	time.AfterFunc(10*time.Second, grpcSrv.Stop)
 	grpcSrv.GracefulStop()
 }
 

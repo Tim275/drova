@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"math/rand/v2"
 	"os"
 	"strconv"
@@ -24,13 +25,18 @@ import (
 
 type MessageHandler func(ctx context.Context, msg []byte) error
 
+type consumer struct {
+	groupID string
+	handler MessageHandler
+}
+
 type Kafka struct {
 	brokers  []string
 	writer   *kafka.Writer
 	dialer   *kafka.Dialer
 	registry *schema.RegistryClient
 	wg       sync.WaitGroup
-	handlers sync.Map // map[originalTopic string]MessageHandler — used by retry consumers
+	handlers sync.Map // map[originalTopic string]consumer — used by retry consumers
 }
 
 func NewKafka(brokers []string) *Kafka {
@@ -221,7 +227,7 @@ func (k *Kafka) PublishMessage(ctx context.Context, topic string, message []byte
 // The handler is also registered for retry consumers — failed messages routed
 // through retry topics will be re-attempted by StartRetryConsumers.
 func (k *Kafka) ConsumeMessages(ctx context.Context, topic, groupID string, handler MessageHandler) {
-	k.handlers.Store(topic, handler)
+	k.handlers.Store(topic, consumer{groupID: groupID, handler: handler})
 	k.wg.Add(1)
 	go func() {
 		defer k.wg.Done()
@@ -344,6 +350,13 @@ func (k *Kafka) consumeRetryLoop(ctx context.Context, retryTopic, groupID string
 	})
 	defer reader.Close()
 
+	k.processRetries(ctx, reader, retryTopic, nextAttempt)
+}
+
+func (k *Kafka) processRetries(ctx context.Context, reader interface {
+	FetchMessage(ctx context.Context) (kafka.Message, error)
+	CommitMessages(ctx context.Context, msgs ...kafka.Message) error
+}, retryTopic string, nextAttempt int) {
 	for {
 		msg, err := reader.FetchMessage(ctx)
 		if err != nil {
@@ -365,13 +378,13 @@ func (k *Kafka) consumeRetryLoop(ctx context.Context, retryTopic, groupID string
 			continue
 		}
 
-		// Only handle topics this service has registered a handler for.
+		// Only retry what failed in this service's own consumer group.
 		h, ok := k.handlers.Load(retryMsg.OriginalTopic)
-		if !ok {
+		if !ok || h.(consumer).groupID != retryMsg.OriginalGroupID { //nolint:forcetypeassert
 			_ = reader.CommitMessages(ctx, msg)
 			continue
 		}
-		handler := h.(MessageHandler) //nolint:forcetypeassert
+		handler := h.(consumer).handler //nolint:forcetypeassert
 
 		// Wait until the scheduled retry time.
 		if wait := time.Until(retryMsg.NextAttemptAt); wait > 0 {
@@ -389,9 +402,12 @@ func (k *Kafka) consumeRetryLoop(ctx context.Context, retryTopic, groupID string
 				Key:   []byte(retryMsg.OriginalKey),
 				Value: retryMsg.Payload,
 			}
-			if pubErr := k.publishToRetry(ctx, original, retryMsg.OriginalGroupID, nextAttempt, handlerErr); pubErr != nil {
-				log.Printf("failed to publish attempt %d: %v — skipping commit", nextAttempt, pubErr)
-				continue
+			// a later commit would pass a skipped offset, so stay here until the publish works
+			cfg := retryConfig{MaxRetries: math.MaxInt32, InitialWait: time.Second, MaxWait: 30 * time.Second}
+			if pubErr := withBackoff(ctx, cfg, func() error {
+				return k.publishToRetry(ctx, original, retryMsg.OriginalGroupID, nextAttempt, handlerErr)
+			}); pubErr != nil {
+				return // shutting down, offset stays uncommitted
 			}
 		}
 
@@ -434,9 +450,10 @@ func (k *Kafka) consumeDLQLoop(ctx context.Context, groupID string) {
 			continue
 		}
 
-		log.Printf("DLQ: topic=%s retries=%d reason=%q failedAt=%s payload=%s",
-			dlqMsg.OriginalTopic, dlqMsg.RetryCount, dlqMsg.FailureReason,
-			dlqMsg.FailedAt.Format(time.RFC3339), string(dlqMsg.Payload))
+		// the payload stays in the topic, it carries rider names and positions
+		log.Printf("DLQ: topic=%s key=%q retries=%d reason=%q failedAt=%s",
+			dlqMsg.OriginalTopic, dlqMsg.OriginalKey, dlqMsg.RetryCount, dlqMsg.FailureReason,
+			dlqMsg.FailedAt.Format(time.RFC3339))
 
 		_ = reader.CommitMessages(ctx, msg)
 	}

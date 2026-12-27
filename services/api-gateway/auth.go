@@ -55,7 +55,7 @@ func tokenFromRequest(r *http.Request) string {
 	if strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
-	return r.URL.Query().Get("token")
+	return ""
 }
 
 func isBlacklisted(ctx context.Context, jti string) bool {

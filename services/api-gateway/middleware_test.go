@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"go.uber.org/zap"
@@ -62,8 +63,9 @@ func TestEnableCORS_SetsHeaders(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler(w, r)
 
-	if got := w.Header().Get("Access-Control-Allow-Methods"); got == "" {
-		t.Error("expected Access-Control-Allow-Methods to be set")
+	// PATCH /v1/users/profile is a route, the preflight has to allow it
+	if got := w.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "PATCH") {
+		t.Errorf("Access-Control-Allow-Methods = %q, want PATCH in it", got)
 	}
 	if got := w.Header().Get("Access-Control-Allow-Headers"); got == "" {
 		t.Error("expected Access-Control-Allow-Headers to be set")

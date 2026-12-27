@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"drova/services/payment-service/internal/domain"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -43,6 +46,9 @@ func (s *paymentStore) GetByTripID(ctx context.Context, tripID string) (*domain.
 	).Scan(&p.ID, &p.TripID, &p.UserID, &p.DriverID, &p.AmountCents, &p.Currency, &p.Status,
 		&p.StripeSessionID, &p.StripePaymentIntentID,
 		&p.DriverPayoutCents, &p.PlatformFeeCents, &p.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil // no payment for this trip yet
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +56,7 @@ func (s *paymentStore) GetByTripID(ctx context.Context, tripID string) (*domain.
 }
 
 func (s *paymentStore) MarkSuccess(ctx context.Context, stripeSessionID string, paidAt time.Time) error {
-	_, err := s.db.Exec(ctx, `
+	tag, err := s.db.Exec(ctx, `
 		UPDATE payments
 		SET status              = 'success',
 		    paid_at             = $1,
@@ -59,5 +65,11 @@ func (s *paymentStore) MarkSuccess(ctx context.Context, stripeSessionID string, 
 		WHERE stripe_session_id = $3`,
 		paidAt, platformFeePercent, stripeSessionID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("no payment for stripe session %s", stripeSessionID)
+	}
+	return nil
 }

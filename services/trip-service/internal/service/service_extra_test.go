@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -196,5 +197,37 @@ func TestGetRoute_HTTPNoRoutes(t *testing.T) {
 	svc := NewService(newFakeRepo(), &noopUsers{}, nil, nil)
 	if _, err := svc.GetRoute(context.Background(), coord(51.2, 6.7), coord(51.3, 6.8)); err == nil {
 		t.Fatal("expected 'no routes found' error")
+	}
+}
+
+type failTransport struct{ err error }
+
+func (f failTransport) RoundTrip(_ *http.Request) (*http.Response, error) { return nil, f.err }
+
+func TestGetRoute_ErrorHidesToken(t *testing.T) {
+	prevClient, prevToken := httpClient, mapboxToken
+	t.Cleanup(func() { httpClient, mapboxToken = prevClient, prevToken })
+	httpClient = &http.Client{Transport: failTransport{context.Canceled}}
+
+	tests := []struct {
+		name  string
+		token string
+		want  error
+	}{
+		{"request fails", "pk.placeholder", context.Canceled},
+		{"token with newline", "pk.placeholder\n", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mapboxToken = tt.token
+			svc := NewService(newFakeRepo(), &noopUsers{}, nil, nil)
+			_, err := svc.GetRoute(context.Background(), coord(51.2, 6.7), coord(51.3, 6.8))
+			if err == nil || strings.Contains(err.Error(), "pk.placeholder") {
+				t.Fatalf("token must not appear in the error: %v", err)
+			}
+			if tt.want != nil && !errors.Is(err, tt.want) {
+				t.Errorf("want %v in the chain, got %v", tt.want, err)
+			}
+		})
 	}
 }

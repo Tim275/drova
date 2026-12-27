@@ -73,9 +73,9 @@ func (f *fakeRepo) UpdateTrip(_ context.Context, tripID, status string, _ *pbd.D
 	t.Status = status
 	return nil
 }
-func (f *fakeRepo) CancelTrip(_ context.Context, tripID string) error {
+func (f *fakeRepo) CancelTrip(_ context.Context, tripID, userID string) error {
 	t, ok := f.trips[tripID]
-	if !ok {
+	if !ok || (t.UserID != userID && t.DriverID != userID) {
 		return errNotFound
 	}
 	t.Status = "cancelled"

@@ -30,6 +30,18 @@ func handleNotification(ctx context.Context, payload []byte) error {
 
 	appLog.Infow("notification", "type", msg.Type, "owner", msg.OwnerID)
 
+	// Record the current offer so driver commands can be checked (see driverTripRider).
+	if msg.Type == messaging.TopicDriverTripRequest && gatewayRdb != nil {
+		var ev messaging.TripCreatedEvent
+		if json.Unmarshal(msg.Data, &ev) == nil && ev.TripID != "" {
+			key := "trip:offer:" + ev.TripID
+			if err := gatewayRdb.HSet(ctx, key, "driver", msg.OwnerID, "rider", ev.UserID).Err(); err != nil {
+				appLog.Warnw("trip offer hset", "trip", ev.TripID, "error", err)
+			}
+			gatewayRdb.Expire(ctx, key, 24*time.Hour)
+		}
+	}
+
 	// Record chat participants (rider + driver) so the chat-service can enforce a
 	// trip-participation check on connect. driver_assigned carries both IDs.
 	if msg.Type == messaging.TopicTripDriverAssigned && gatewayRdb != nil {
@@ -38,6 +50,15 @@ func handleNotification(ctx context.Context, payload []byte) error {
 			TripID string `json:"trip_id"`
 		}
 		if json.Unmarshal(msg.Data, &d) == nil && d.TripID != "" {
+			if err := gatewayRdb.Set(ctx, "driver:rider:"+d.ID, msg.OwnerID, 24*time.Hour).Err(); err != nil {
+				appLog.Warnw("driver rider set", "trip", d.TripID, "error", err)
+			}
+			offerKey := "trip:offer:" + d.TripID
+			gatewayRdb.HSetNX(ctx, offerKey, "rider", msg.OwnerID)
+			if err := gatewayRdb.HSet(ctx, offerKey, "assigned", d.ID).Err(); err != nil {
+				appLog.Warnw("trip assignee hset", "trip", d.TripID, "error", err)
+			}
+			gatewayRdb.Expire(ctx, offerKey, 24*time.Hour)
 			key := "chat:participants:" + d.TripID
 			var members []interface{}
 			if msg.OwnerID != "" {

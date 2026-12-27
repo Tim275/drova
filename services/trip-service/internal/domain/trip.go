@@ -49,7 +49,7 @@ type TripRepository interface {
 	GetRideFareByID(ctx context.Context, id string) (*RideFareModel, error)
 	GetTripByID(ctx context.Context, id string) (*TripModel, error)
 	UpdateTrip(ctx context.Context, tripID string, status string, driver *pbd.Driver) error
-	CancelTrip(ctx context.Context, tripID string) error
+	CancelTrip(ctx context.Context, tripID, userID string) error
 	ExpireSearch(ctx context.Context, tripID string) (bool, error)
 	ExpireSearchWithOutbox(ctx context.Context, tripID string, msgs []OutboxMessage) (bool, error)
 	ExpireStaleSearching(ctx context.Context, olderThan time.Duration) (int64, error)
@@ -76,7 +76,7 @@ type TripService interface {
 	GetAndValidateFare(ctx context.Context, fareID, userID string) (*RideFareModel, error)
 	GetTripByID(ctx context.Context, id string) (*TripModel, error)
 	UpdateTrip(ctx context.Context, tripID string, status string, driver *pbd.Driver) error
-	CancelTrip(ctx context.Context, tripID string) error
+	CancelTrip(ctx context.Context, tripID, userID string) error
 	ExpireSearch(ctx context.Context, tripID string) (bool, error)
 	ExpireSearchWithOutbox(ctx context.Context, tripID string, msgs []OutboxMessage) (bool, error)
 	ExpireStaleSearching(ctx context.Context, olderThan time.Duration) (int64, error)

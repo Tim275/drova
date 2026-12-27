@@ -30,9 +30,13 @@ var store *MessageStore
 var chatRdb *redis.Client
 var chatAllowedOrigin = env.GetString("CORS_ALLOWED_ORIGIN", "")
 
+// same rule as the api-gateway: outside development only the single-use ticket counts
+var wsRequireTicket = env.GetString("ENVIRONMENT", "development") != "development"
+
 const (
 	wsPingInterval = 30 * time.Second
 	wsPongWait     = 120 * time.Second
+	wsReadLimit    = 64 << 10
 )
 
 var upgrader = websocket.Upgrader{
@@ -63,6 +67,9 @@ func main() {
 	}
 
 	jwtSecret = []byte(env.GetString("JWT_SECRET", ""))
+	if len(jwtSecret) < 32 {
+		appLog.Fatalw("JWT_SECRET must be at least 32 characters")
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -135,7 +142,7 @@ func main() {
 	}
 }
 
-func parseToken(tokenStr string) (userID, role string, err error) {
+func parseToken(tokenStr string) (userID, role, jti string, err error) {
 	token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method")
@@ -143,21 +150,31 @@ func parseToken(tokenStr string) (userID, role string, err error) {
 		return jwtSecret, nil
 	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
-		return "", "", fmt.Errorf("invalid claims")
+		return "", "", "", fmt.Errorf("invalid claims")
 	}
 	if uidFloat, ok := claims["uid"].(float64); ok {
 		userID = fmt.Sprintf("%d", int64(uidFloat))
 	}
 	role, _ = claims["role"].(string)
-	return userID, role, nil
+	jti, _ = claims["jti"].(string)
+	return userID, role, jti, nil
+}
+
+// revoked reports whether the token behind jti was logged out.
+func revoked(ctx context.Context, jti string) bool {
+	if chatRdb == nil || jti == "" {
+		return false
+	}
+	n, err := chatRdb.Exists(ctx, "jti:revoked:"+jti).Result()
+	return err == nil && n > 0
 }
 
 func handleChat(w http.ResponseWriter, r *http.Request) {
-	var userID, role string
+	var userID, role, jti string
 	if ticket := r.URL.Query().Get("ticket"); ticket != "" && chatRdb != nil {
 		val, err := chatRdb.GetDel(r.Context(), "wstkt:"+ticket).Result()
 		if err == nil {
@@ -166,15 +183,17 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 				userID = parts[0]
 				role = parts[1]
 			}
+			if len(parts) == 3 {
+				jti = parts[2]
+			}
 		}
 	}
-	if userID == "" {
-		var err error
-		userID, role, err = parseToken(r.URL.Query().Get("token"))
-		if err != nil {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
+	if userID == "" && !wsRequireTicket {
+		userID, role, jti, _ = parseToken(r.URL.Query().Get("token"))
+	}
+	if userID == "" || revoked(r.Context(), jti) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
 	}
 
 	tripID := r.URL.Query().Get("tripID")
@@ -215,19 +234,23 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	conn.SetReadLimit(wsReadLimit)
 	conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		conn.SetReadDeadline(time.Now().Add(wsPongWait))
 		return nil
 	})
 
-	rooms.Join(tripID, role, conn)
-	defer rooms.Leave(tripID, role)
+	room := rooms.Join(tripID, role, conn)
+	defer rooms.Leave(tripID, role, conn)
 
 	history, err := store.GetMessages(r.Context(), tripID, 50)
 	if err == nil && len(history) > 0 {
 		data, _ := json.Marshal(map[string]any{"type": "history", "messages": history})
-		_ = conn.WriteMessage(websocket.TextMessage, data)
+		if err := room.send(conn, data); err != nil {
+			appLog.Warnw("send history failed", "trip", logger.Clean(tripID), zap.Error(err))
+			return
+		}
 	}
 
 	go func() {

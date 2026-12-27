@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,15 +15,19 @@ import (
 	"drova/shared/logger"
 	"drova/shared/messaging"
 	pb "drova/shared/proto/driver"
+	pbt "drova/shared/proto/trip"
 
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/metadata"
 )
 
 var numericIDRe = regexp.MustCompile(`^[0-9]+$`)
 
 const (
 	wsPingInterval = 25 * time.Second
+	wsReadLimit    = 64 << 10
+	wsWriteWait    = 10 * time.Second
 	wsPongWait     = 35 * time.Second
 )
 
@@ -35,12 +40,63 @@ func sendWSError(conn *websocket.Conn, mu *sync.Mutex, message string) {
 		return
 	}
 	mu.Lock()
+	conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 	conn.WriteMessage(websocket.TextMessage, msg) //nolint:errcheck
 	mu.Unlock()
 }
 
 var riderConnManager = messaging.NewConnectionManager(nil)
 var driverConnManager = messaging.NewConnectionManager(nil)
+
+// cancelTrip runs before the event is published, so consumers only see cancels by a participant.
+func cancelTrip(ctx context.Context, tripID, userID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, "user-id", userID)
+	_, err := grpc_clients.TripBreaker.Execute(func() (interface{}, error) {
+		return grpc_clients.TripClient.CancelTrip(ctx, &pbt.CancelTripRequest{TripID: tripID})
+	})
+	return err
+}
+
+// driverTripRider returns the trip's real rider if driverID holds it; passOnRedisErr only where trip-service checks again.
+func driverTripRider(ctx context.Context, tripID, driverID, claimedRider string, passOnRedisErr bool) (string, bool) {
+	if gatewayRdb == nil {
+		return claimedRider, true
+	}
+	offer, err := gatewayRdb.HGetAll(ctx, "trip:offer:"+tripID).Result()
+	if err != nil {
+		appLog.Warnw("trip offer check", "trip", logger.Clean(tripID), zap.Error(err))
+		return claimedRider, passOnRedisErr
+	}
+	if len(offer) == 0 {
+		return claimedRider, true // offered before this check existed, or expired
+	}
+	// an assignment beats an offer sent while the accept was still in flight
+	holder := offer["assigned"]
+	if holder == "" {
+		holder = offer["driver"]
+	}
+	return offer["rider"], holder == driverID
+}
+
+// riderCancelTarget returns the driver to inform about a rider's cancel; ok is false for another rider's trip.
+func riderCancelTarget(ctx context.Context, tripID, riderID, claimedDriver string) (string, bool) {
+	if gatewayRdb == nil {
+		return claimedDriver, true
+	}
+	offer := gatewayRdb.HGetAll(ctx, "trip:offer:"+tripID).Val()
+	if rider := offer["rider"]; rider != "" && rider != riderID {
+		return "", false
+	}
+	// the record beats the client, which may not know its driver yet
+	return cmp.Or(offer["assigned"], offer["driver"], claimedDriver), true
+}
+
+// drivesRider limits live locations to the rider the driver was last assigned to.
+func drivesRider(ctx context.Context, driverID, riderID string) bool {
+	return gatewayRdb == nil || gatewayRdb.Get(ctx, "driver:rider:"+driverID).Val() == riderID
+}
 
 // subscribeUserWS relays Redis Pub/Sub messages to the WebSocket connection.
 // mu must be the same mutex used by the ping goroutine — Gorilla forbids concurrent writes.
@@ -58,6 +114,7 @@ func subscribeUserWS(ctx context.Context, channel string, conn *websocket.Conn, 
 				return
 			}
 			mu.Lock()
+			conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 			err := conn.WriteMessage(websocket.TextMessage, []byte(msg.Payload))
 			mu.Unlock()
 			if err != nil {
@@ -93,6 +150,7 @@ func handleRidersWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	conn.SetReadLimit(wsReadLimit)
 	conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -148,6 +206,17 @@ func handleRidersWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := json.Unmarshal(msg.Data, &cancelData); err != nil {
 				appLog.Warnw("unmarshal cancel data", zap.Error(err))
+				continue
+			}
+			driverID, ok := riderCancelTarget(r.Context(), cancelData.TripID, userID, cancelData.DriverID)
+			if !ok {
+				sendWSError(conn, &wmu, "Cancel failed, please retry")
+				continue
+			}
+			cancelData.DriverID = driverID
+			if err := cancelTrip(r.Context(), cancelData.TripID, userID); err != nil {
+				appLog.Warnw("cancel trip", "rider", logger.Clean(userID), "trip", logger.Clean(cancelData.TripID), zap.Error(err))
+				sendWSError(conn, &wmu, "Cancel failed, please retry")
 				continue
 			}
 			cancelEvent := messaging.TripCancelledEvent{
@@ -218,6 +287,7 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	conn.SetReadLimit(wsReadLimit)
 	conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -293,26 +363,14 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 		driverData.Driver.ProfilePicture = avatarURL
 	}
 
-	var locationStream pb.DriverService_StreamLocationClient
-	_, lsErr := grpc_clients.DriverBreaker.Execute(func() (interface{}, error) {
-		stream, err := grpc_clients.DriverClient.StreamLocation(ctx)
-		if err != nil {
+	location := locationSender{open: func() (stream pb.DriverService_StreamLocationClient, err error) {
+		_, err = grpc_clients.DriverBreaker.Execute(func() (interface{}, error) {
+			stream, err = grpc_clients.DriverClient.StreamLocation(ctx)
 			return nil, err
-		}
-		locationStream = stream
-		return nil, nil
-	})
-	if lsErr != nil {
-		appLog.Warnw("location stream open failed", "driver", claims.UserID, zap.Error(lsErr))
-	} else {
-		appLog.Infow("location stream opened", "driver", claims.UserID)
-	}
-	defer func() {
-		if locationStream != nil {
-			_ = locationStream.CloseSend()
-			appLog.Infow("location stream closed", "driver", claims.UserID)
-		}
-	}()
+		})
+		return stream, err
+	}}
+	defer location.close()
 
 	driverConnManager.Add(userID, conn)
 	defer driverConnManager.Remove(userID)
@@ -383,17 +441,11 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 			lastDriverLat = locData.Lat
 			lastDriverLng = locData.Lng
 			appLog.Debugw("location update", "driver", logger.Clean(userID), "lat", locData.Lat, "lng", locData.Lng, "rider", logger.Clean(locData.RiderID))
-			if locationStream != nil {
-				if err := locationStream.Send(&pb.LocationUpdate{
-					DriverId:  userID,
-					Latitude:  locData.Lat,
-					Longitude: locData.Lng,
-				}); err != nil {
-					appLog.Warnw("location stream send", zap.Error(err))
-					locationStream = nil
-				}
+			update := &pb.LocationUpdate{DriverId: userID, Latitude: locData.Lat, Longitude: locData.Lng}
+			if err := location.send(update); err != nil {
+				appLog.Warnw("location stream send", zap.Error(err))
 			}
-			if locData.RiderID != "" {
+			if locData.RiderID != "" && drivesRider(r.Context(), userID, locData.RiderID) {
 				if gatewayRdb != nil {
 					wsMsg, merr := json.Marshal(contracts.WSMessage{
 						Type: contracts.DriverCmdLocation,
@@ -442,6 +494,11 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 				appLog.Warnw("unmarshal accept data", zap.Error(err))
 				continue
 			}
+			riderID, ok := driverTripRider(r.Context(), acceptData.TripID, userID, acceptData.RiderID, false)
+			if !ok {
+				sendWSError(conn, &wmu, "Trip is not assigned to you")
+				continue
+			}
 
 			responseData := messaging.DriverTripResponseData{
 				Driver: messaging.DriverInfo{
@@ -453,7 +510,7 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 					Lng:            lastDriverLng,
 				},
 				TripID:  acceptData.TripID,
-				RiderID: acceptData.RiderID,
+				RiderID: riderID,
 			}
 
 			data, err := json.Marshal(responseData)
@@ -470,6 +527,10 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 				appLog.Warnw("marshal trip response payload", zap.Error(err))
 				continue
 			}
+			// before the publish: afterwards it could delete the next driver's offer
+			if driverMsg.Type == contracts.DriverCmdTripDecline && gatewayRdb != nil {
+				gatewayRdb.HDel(r.Context(), "trip:offer:"+acceptData.TripID, "driver")
+			}
 			if err := kafkaClient.PublishMessage(r.Context(), messaging.TopicDriverTripResponse, payload); err != nil {
 				appLog.Errorw("publish driver response", zap.Error(err))
 				sendWSError(conn, &wmu, "Failed to submit response, please retry")
@@ -484,9 +545,19 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 				appLog.Warnw("unmarshal driver cancel", zap.Error(err))
 				continue
 			}
+			riderID, ok := driverTripRider(r.Context(), cancelData.TripID, userID, cancelData.RiderID, true)
+			if !ok {
+				sendWSError(conn, &wmu, "Trip is not assigned to you")
+				continue
+			}
+			if err := cancelTrip(r.Context(), cancelData.TripID, userID); err != nil {
+				appLog.Warnw("driver cancel trip", "driver", logger.Clean(userID), "trip", logger.Clean(cancelData.TripID), zap.Error(err))
+				sendWSError(conn, &wmu, "Cancel failed, please retry")
+				continue
+			}
 			cancelEvent := messaging.TripCancelledEvent{
 				TripID:   cancelData.TripID,
-				RiderID:  cancelData.RiderID,
+				RiderID:  riderID,
 				DriverID: userID,
 			}
 			eventData, err := json.Marshal(cancelEvent)
@@ -496,7 +567,7 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			payload, err := json.Marshal(messaging.KafkaMessage{
 				Type:    contracts.TripEventCancelledByDriver,
-				OwnerID: cancelData.RiderID,
+				OwnerID: riderID,
 				Data:    eventData,
 			})
 			if err != nil {
@@ -520,6 +591,11 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 				appLog.Warnw("unmarshal driver status", zap.Error(err))
 				continue
 			}
+			riderID, ok := driverTripRider(r.Context(), statusData.TripID, userID, statusData.RiderID, true)
+			if !ok {
+				sendWSError(conn, &wmu, "Trip is not assigned to you")
+				continue
+			}
 
 			var kafkaTopic, eventType string
 			switch driverMsg.Type {
@@ -536,7 +612,7 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 
 			statusEvent := messaging.TripStatusEvent{
 				TripID:   statusData.TripID,
-				RiderID:  statusData.RiderID,
+				RiderID:  riderID,
 				DriverID: userID,
 			}
 			if driverMsg.Type == contracts.DriverCmdTripEnd && statusData.Lat != 0 {
@@ -550,7 +626,7 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			kmsg := messaging.KafkaMessage{
 				Type:    eventType,
-				OwnerID: statusData.RiderID,
+				OwnerID: riderID,
 				Data:    data,
 			}
 			payload, err := json.Marshal(kmsg)

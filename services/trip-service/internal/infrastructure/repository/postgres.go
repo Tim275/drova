@@ -214,18 +214,21 @@ func (r *pgRepository) UpdateTrip(ctx context.Context, tripID string, status str
 
 var cancellableStates = []string{"searching", "accepted", "driver_arrived"}
 
-func (r *pgRepository) CancelTrip(ctx context.Context, tripID string) error {
+func (r *pgRepository) CancelTrip(ctx context.Context, tripID, userID string) error {
 	now := time.Now().UTC()
+	// already cancelled counts as success: the Kafka consumer repeats the gRPC cancel
 	tag, err := r.db.Exec(ctx,
-		`UPDATE trips SET status='cancelled', cancelled_at=$1, cancelled_by='rider'
-		 WHERE id=$2 AND status = ANY($3)`,
-		now, tripID, cancellableStates,
+		`UPDATE trips SET status='cancelled',
+		     cancelled_at = CASE WHEN status='cancelled' THEN cancelled_at ELSE $1 END,
+		     cancelled_by = CASE WHEN status='cancelled' THEN cancelled_by ELSE 'rider' END
+		 WHERE id=$2 AND (user_id=$3 OR driver_id=$3) AND (status='cancelled' OR status = ANY($4))`,
+		now, tripID, userID, cancellableStates,
 	)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("cannot cancel trip %q: not found or in non-cancellable state", tripID)
+		return fmt.Errorf("cannot cancel trip %q: not owned or not cancellable: %w", tripID, domain.ErrNotFound)
 	}
 	return nil
 }

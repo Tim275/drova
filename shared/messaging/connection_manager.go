@@ -5,12 +5,15 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	"drova/shared/logger"
 
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 )
+
+const writeWait = 10 * time.Second
 
 var ErrConnectionNotFound = errors.New("connection not found")
 
@@ -78,5 +81,6 @@ func (cm *ConnectionManager) SendMessage(id string, message any) error {
 	wrapper.mutex.Lock()
 	defer wrapper.mutex.Unlock()
 
+	wrapper.conn.SetWriteDeadline(time.Now().Add(writeWait))
 	return wrapper.conn.WriteJSON(message)
 }

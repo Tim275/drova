@@ -164,10 +164,16 @@ func (s *Service) FindAvailableDrivers(ctx context.Context, packageSlug string, 
 
 var basePackages = []string{"economy", "comfort", "van", "business"}
 
-func (s *Service) GetNearbyDrivers(ctx context.Context, packageSlug string, lat, lng, radiusKm float64) []*pb.Driver {
-	if radiusKm <= 0 {
-		radiusKm = 10
+// nearbyRadius caps what a client may ask for: the map shows the surroundings, not the fleet.
+func nearbyRadius(km float64) float64 {
+	if !(km > 0) { // also NaN
+		return 10
 	}
+	return min(km, 50)
+}
+
+func (s *Service) GetNearbyDrivers(ctx context.Context, packageSlug string, lat, lng, radiusKm float64) []*pb.Driver {
+	radiusKm = nearbyRadius(radiusKm)
 	packages := basePackages
 	if packageSlug != "" {
 		packages = []string{packageSlug}

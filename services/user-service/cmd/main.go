@@ -76,7 +76,7 @@ func main() {
 	poolURL := env.GetString("POOL_URL", env.GetString("DB_URL", ""))
 	poolCfg, err := pgxpool.ParseConfig(poolURL)
 	if err != nil {
-		log.Fatalw("db config", zap.Error(err))
+		log.Fatalw("db config: invalid POOL_URL or DB_URL")
 	}
 	poolCfg.MaxConns = 25
 	poolCfg.MinConns = 5
@@ -166,7 +166,7 @@ func main() {
 	if err != nil {
 		log.Fatalw("grpc listen", zap.Error(err))
 	}
-	grpcSrv := grpc.NewServer(append(tracing.WithTracingInterceptors(),
+	grpcSrv := grpc.NewServer(append(tracing.ServerOptions(log),
 		grpc.KeepaliveParams(keepalive.ServerParameters{
 			MaxConnectionIdle: 30 * time.Second,
 			Time:              20 * time.Second,
@@ -201,6 +201,7 @@ func main() {
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
 	<-quit
 
+	time.AfterFunc(10*time.Second, grpcSrv.Stop)
 	grpcSrv.GracefulStop()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

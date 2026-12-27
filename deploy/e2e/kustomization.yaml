@@ -43,3 +43,6 @@ patches:
       name: schema-registry
   # CI Kafka has no TLS — clear the cert path so the client uses plaintext
   - path: patch-no-kafka-tls.yaml
+  # images are imported into k3d, nothing is pulled from the registry
+  - path: patch-no-harbor-pull.yaml
+  - path: patch-migrate-local-image.yaml
