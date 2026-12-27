@@ -15,6 +15,8 @@ import (
 
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // ── handleHealth ──────────────────────────────────────────────────────────────
@@ -237,6 +239,45 @@ func TestHandleTripRate_BadJSON_Returns400(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("want 400, got %d", w.Code)
+	}
+}
+
+type failingTripClient struct {
+	pbt.TripServiceClient
+	err error
+}
+
+func (f failingTripClient) CreateTrip(context.Context, *pbt.CreateTripRequest, ...grpc.CallOption) (*pbt.CreateTripResponse, error) {
+	return nil, f.err
+}
+
+func (f failingTripClient) RateTrip(context.Context, *pbt.RateTripRequest, ...grpc.CallOption) (*pbt.RateTripResponse, error) {
+	return nil, f.err
+}
+
+func TestTripRoutes_ErrorStatus(t *testing.T) {
+	jwtSecret = testSecret
+	grpc_clients.InitBreakers(zap.NewNop().Sugar())
+	prev := grpc_clients.TripClient
+	t.Cleanup(func() { grpc_clients.TripClient = prev })
+
+	for path, handler := range map[string]http.HandlerFunc{"/trip/start": handleTripStart, "/trip/rate": handleTripRate} {
+		for code, want := range map[codes.Code]int{
+			codes.NotFound:         http.StatusNotFound,
+			codes.InvalidArgument:  http.StatusBadRequest,
+			codes.Internal:         http.StatusInternalServerError,
+			codes.Unavailable:      http.StatusServiceUnavailable,
+			codes.DeadlineExceeded: http.StatusServiceUnavailable,
+		} {
+			grpc_clients.TripClient = failingTripClient{err: status.Error(code, "x")}
+			r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+			r.Header.Set("Authorization", "Bearer "+makeTestToken(t, testSecret, 42, time.Hour))
+			w := httptest.NewRecorder()
+			requireAuth(handler)(w, r)
+			if w.Code != want {
+				t.Errorf("%s %v: want %d, got %d", path, code, want, w.Code)
+			}
+		}
 	}
 }
 

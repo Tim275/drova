@@ -214,13 +214,13 @@ func (s *service) RateTrip(ctx context.Context, tripID, userID string, rating in
 func (s *service) GetAndValidateFare(ctx context.Context, fareID, userID string) (*domain.RideFareModel, error) {
 	fare, err := s.repo.GetRideFareByID(ctx, fareID)
 	if err != nil {
-		return nil, fmt.Errorf("fare not found: %w", err)
+		return nil, err
 	}
 	if fare.UserID != userID {
-		return nil, fmt.Errorf("fare does not belong to user")
+		return nil, fmt.Errorf("fare %s: %w", fareID, domain.ErrNotFound)
 	}
 	if time.Now().After(fare.ExpiresAt) {
-		return nil, fmt.Errorf("fare expired: please request a new quote")
+		return nil, fmt.Errorf("%w fare: expired, please request a new quote", domain.ErrInvalid)
 	}
 	return fare, nil
 }

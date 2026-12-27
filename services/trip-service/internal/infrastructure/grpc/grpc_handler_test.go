@@ -85,3 +85,47 @@ func TestCancelTrip_BoundToCaller(t *testing.T) {
 		t.Errorf("repeated cancel no longer matches:\n%s", q)
 	}
 }
+
+func TestTripErrors_StatusCodes(t *testing.T) {
+	handler := func(t *testing.T, dbDown bool) *gRPCHandler {
+		dsn, _ := fakePostgres(t)
+		db, err := pgxpool.New(context.Background(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(db.Close)
+		if dbDown {
+			db.Close()
+		}
+		return &gRPCHandler{service: service.NewService(repository.NewPostgresRepository(db), nil, nil, nil)}
+	}
+	start := func(h *gRPCHandler) error {
+		_, err := h.CreateTrip(context.Background(), &pb.CreateTripRequest{RideFareID: "f1", UserID: "42"})
+		return err
+	}
+	rate := func(rating int32) func(*gRPCHandler) error {
+		return func(h *gRPCHandler) error {
+			_, err := h.RateTrip(context.Background(), &pb.RateTripRequest{TripID: "t1", Rating: rating})
+			return err
+		}
+	}
+	tests := []struct {
+		name   string
+		dbDown bool
+		call   func(*gRPCHandler) error
+		want   codes.Code
+	}{
+		{"start: unknown fare", false, start, codes.NotFound},
+		{"start: database down", true, start, codes.Internal},
+		{"rate: unknown trip", false, rate(5), codes.NotFound},
+		{"rate: invalid rating", false, rate(9), codes.InvalidArgument},
+		{"rate: database down", true, rate(5), codes.Internal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.call(handler(t, tt.dbDown)); status.Code(err) != tt.want {
+				t.Errorf("want %v, got %v", tt.want, err)
+			}
+		})
+	}
+}

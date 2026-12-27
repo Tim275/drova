@@ -125,13 +125,7 @@ func handleTripStart(w http.ResponseWriter, r *http.Request) {
 		return nil, nil
 	})
 	if err != nil {
-		if err == gobreaker.ErrOpenState {
-			appLog.Warnw("trip service circuit open")
-			http.Error(w, "trip service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		appLog.Errorw("create trip", zap.Error(err))
-		http.Error(w, "failed to start trip", http.StatusInternalServerError)
+		grpcErrToHTTP(w, err)
 		return
 	}
 
@@ -415,12 +409,7 @@ func handleTripRate(w http.ResponseWriter, r *http.Request) {
 		return nil, err
 	})
 	if err != nil {
-		if err == gobreaker.ErrOpenState {
-			http.Error(w, "trip service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		appLog.Errorw("trip rate", zap.Error(err))
-		http.Error(w, "trip service unavailable", http.StatusServiceUnavailable)
+		grpcErrToHTTP(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -673,7 +662,7 @@ func handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func grpcErrToHTTP(w http.ResponseWriter, err error) {
 	if err == gobreaker.ErrOpenState {
-		http.Error(w, "user service temporarily unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	st, _ := status.FromError(err)
@@ -686,8 +675,11 @@ func grpcErrToHTTP(w http.ResponseWriter, err error) {
 		http.Error(w, st.Message(), http.StatusUnauthorized)
 	case codes.InvalidArgument:
 		http.Error(w, st.Message(), http.StatusBadRequest)
+	case codes.Unavailable, codes.DeadlineExceeded:
+		appLog.Errorw("grpc error", "code", st.Code(), "msg", st.Message())
+		http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)
 	default:
-		appLog.Errorw("user grpc error", "code", st.Code(), "msg", st.Message())
+		appLog.Errorw("grpc error", "code", st.Code(), "msg", st.Message())
 		http.Error(w, "internal error", http.StatusInternalServerError)
 	}
 }

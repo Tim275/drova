@@ -35,7 +35,7 @@ func NewGRPCHandler(server *grpc.Server, service domain.TripService, log *zap.Su
 func (h *gRPCHandler) CreateTrip(ctx context.Context, req *pb.CreateTripRequest) (*pb.CreateTripResponse, error) {
 	fare, err := h.service.GetAndValidateFare(ctx, req.GetRideFareID(), req.GetUserID())
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "invalid fare: %v", err)
+		return nil, toStatus("create trip", err)
 	}
 
 	trip, err := h.service.CreateTrip(ctx, fare)
@@ -134,6 +134,17 @@ func (h *gRPCHandler) GetTripsByDriver(ctx context.Context, req *pb.GetTripsRequ
 	return &pb.DriverTripsResponse{Trips: items}, nil
 }
 
+func toStatus(op string, err error) error {
+	code := codes.Internal
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		code = codes.NotFound
+	case errors.Is(err, domain.ErrInvalid):
+		code = codes.InvalidArgument
+	}
+	return status.Errorf(code, "%s: %v", op, err)
+}
+
 // callerID is set by the api-gateway from the verified JWT.
 func callerID(ctx context.Context) string {
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
@@ -146,7 +157,7 @@ func callerID(ctx context.Context) string {
 
 func (h *gRPCHandler) RateTrip(ctx context.Context, req *pb.RateTripRequest) (*pb.RateTripResponse, error) {
 	if err := h.service.RateTrip(ctx, req.GetTripID(), callerID(ctx), int(req.GetRating())); err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "rate trip: %v", err)
+		return nil, toStatus("rate trip", err)
 	}
 	return &pb.RateTripResponse{}, nil
 }
@@ -157,10 +168,7 @@ func (h *gRPCHandler) CancelTrip(ctx context.Context, req *pb.CancelTripRequest)
 		return nil, status.Error(codes.Unauthenticated, "cancel trip: missing user-id")
 	}
 	if err := h.service.CancelTrip(ctx, req.GetTripID(), userID); err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			return nil, status.Errorf(codes.NotFound, "cancel trip: %v", err)
-		}
-		return nil, status.Errorf(codes.Internal, "cancel trip: %v", err)
+		return nil, toStatus("cancel trip", err)
 	}
 	return &pb.CancelTripResponse{}, nil
 }

@@ -10,7 +10,10 @@ import (
 	pbd "drova/shared/proto/driver"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound = errors.New("not found")
+	ErrInvalid  = errors.New("invalid")
+)
 
 type TripModel struct {
 	ID              string

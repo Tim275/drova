@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -332,10 +333,10 @@ func TestTripRate(t *testing.T) {
 	token := login(t, seedRider, seedPassword)
 	resp = post(t, "/trip/rate", `{"trip_id":"00000000-0000-0000-0000-000000000000","rating":5}`, authHeader(token))
 	defer resp.Body.Close()
-	// Nicht-existenter Trip: alles außer 401/404-Routing-Fehler ist ok —
-	// wichtig ist, dass der authentifizierte Request den Handler erreicht.
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusNotFound {
-		t.Fatalf("rate with token: handler not reached, got %d", resp.StatusCode)
+	body, _ := io.ReadAll(resp.Body)
+	// der Text trennt den unbekannten Trip vom 404 des Routers
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "rate trip") {
+		t.Fatalf("rate unknown trip: want 404 from trip-service, got %d %s", resp.StatusCode, body)
 	}
 	t.Logf("✓ /trip/rate reachable with auth (status %d)", resp.StatusCode)
 }
