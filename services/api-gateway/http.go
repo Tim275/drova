@@ -444,7 +444,7 @@ func handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 
 	appLog.Infow("stripe event", "type", event.Type)
 
-	if event.Type != "checkout.session.completed" {
+	if event.Type != "checkout.session.completed" && event.Type != "checkout.session.async_payment_succeeded" {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -453,6 +453,13 @@ func handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(event.Data.Raw, &session); err != nil {
 		appLog.Errorw("parse stripe session", zap.Error(err))
 		http.Error(w, "invalid payload", http.StatusBadRequest)
+		return
+	}
+
+	// delayed methods complete unpaid; async_payment_succeeded follows once the money arrived
+	if session.PaymentStatus == stripe.CheckoutSessionPaymentStatusUnpaid {
+		appLog.Infow("checkout completed, payment pending", "session", session.ID)
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 

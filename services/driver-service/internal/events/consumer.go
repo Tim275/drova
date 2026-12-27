@@ -48,6 +48,20 @@ func NewTripConsumer(kafka *messaging.Kafka, service domain.DriverServicer, rdb 
 	}
 }
 
+// acceptedTTL is longer than any trip; it frees a driver whose trip end never arrived.
+const acceptedTTL = 6 * time.Hour
+
+func acceptedKey(tripID string) string { return "drv:accepted:" + tripID }
+
+// DrivesTrip reports whether the driver accepted the trip they are busy with.
+func (c *TripConsumer) DrivesTrip(ctx context.Context, tripID, driverID string) bool {
+	val, err := c.rdb.Get(ctx, acceptedKey(tripID)).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		c.log.Warnw("read accepted trip", "trip", tripID, "driver", driverID, "err", err)
+	}
+	return val == driverID
+}
+
 func geoKey(packageSlug string) string { return "drova:drivers:geo:" + packageSlug }
 func driverKey(driverID string) string { return "drova:driver:" + driverID }
 
@@ -228,6 +242,9 @@ func (c *TripConsumer) handleDriverResponse(ctx context.Context, payload []byte)
 		return nil
 	}
 	c.waitingDelete(ctx, data.TripID) // an accepted trip must not be offered again
+	if err := c.rdb.Set(ctx, acceptedKey(data.TripID), data.Driver.ID, acceptedTTL).Err(); err != nil {
+		c.log.Warnw("store accepted trip", "trip", data.TripID, "driver", data.Driver.ID, "err", err)
+	}
 	if c.sim != nil && c.autoDrive && accepted != nil {
 		startLat, startLng := c.driverPos(ctx, data.Driver.ID, accepted.PackageSlug)
 		c.sim.Start(sim.TripPlan{

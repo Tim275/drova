@@ -226,6 +226,9 @@ func TestHandleDriverResponse_AcceptLeavesTheQueue(t *testing.T) {
 	if mr.Exists("drv:waiting:" + event.TripID) {
 		t.Fatal("accepted trip is still queued")
 	}
+	if !c.DrivesTrip(context.Background(), event.TripID, "drv-1") || c.DrivesTrip(context.Background(), event.TripID, "drv-2") {
+		t.Fatal("the trip must belong to drv-1 only")
+	}
 }
 
 // The trip is queued and offered at the same time: a freed driver must not get a second offer.

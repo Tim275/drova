@@ -51,3 +51,41 @@ func TestHandleStripeWebhook_PublishFailure_AllowsStripeRetry(t *testing.T) {
 		t.Fatalf("duplicate: want 200 without publish, got %d after %d publishes", code, publishes)
 	}
 }
+
+// SEPA and similar: completed arrives unpaid, the money days later or never.
+func TestHandleStripeWebhook_DelayedPayment(t *testing.T) {
+	const secret = "test-signing-secret"
+	t.Setenv("STRIPE_WEBHOOK_KEY", secret)
+
+	mr := miniredis.RunT(t)
+	prevRdb, prevPublish := gatewayRdb, publishPaymentSuccess
+	gatewayRdb = redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	publishes := 0
+	publishPaymentSuccess = func(context.Context, []byte) error { publishes++; return nil }
+	t.Cleanup(func() {
+		gatewayRdb.Close()
+		gatewayRdb, publishPaymentSuccess = prevRdb, prevPublish
+	})
+
+	steps := []struct {
+		event, status string
+		published     int
+	}{
+		{"checkout.session.completed", "unpaid", 0},
+		{"checkout.session.async_payment_failed", "unpaid", 0},
+		{"checkout.session.async_payment_succeeded", "paid", 1},
+	}
+	for _, step := range steps {
+		signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{
+			Payload: []byte(`{"type":"` + step.event + `","data":{"object":{"id":"cs_test_1","payment_status":"` + step.status + `"}}}`),
+			Secret:  secret,
+		})
+		r := httptest.NewRequest(http.MethodPost, "/webhook/stripe", bytes.NewReader(signed.Payload))
+		r.Header.Set("Stripe-Signature", signed.Header)
+		w := httptest.NewRecorder()
+		handleStripeWebhook(w, r)
+		if w.Code != http.StatusOK || publishes != step.published {
+			t.Errorf("%s: status %d, %d publishes, want 200 and %d", step.event, w.Code, publishes, step.published)
+		}
+	}
+}
