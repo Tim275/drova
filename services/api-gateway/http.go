@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,7 +23,6 @@ import (
 	pbt "drova/shared/proto/trip"
 	pbu "drova/shared/proto/user"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/sony/gobreaker"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/webhook"
@@ -35,6 +33,11 @@ import (
 )
 
 const webhookDedupTTL = 24 * time.Hour
+
+// overridable in tests
+var publishPaymentSuccess = func(ctx context.Context, msg []byte) error {
+	return kafkaClient.PublishMessage(ctx, messaging.TopicPaymentSuccess, msg)
+}
 
 var userServiceProxy = func() *httputil.ReverseProxy {
 	rawURL := env.GetString("USER_SERVICE_HTTP_URL", "http://user-service:8082")
@@ -453,23 +456,18 @@ func handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Idempotency: Stripe retries webhooks on network failure.
-	// Use Redis SET NX so only the first delivery publishes to Kafka.
+	// Stripe retries every non-2xx, so the session is marked only after the publish succeeded.
+	dedupKey := "drova:webhook:stripe:" + session.ID
 	if gatewayRdb != nil {
-		dedupKey := "drova:webhook:stripe:" + session.ID
-		_, err := gatewayRdb.SetArgs(r.Context(), dedupKey, "1", redis.SetArgs{
-			Mode: "NX",
-			TTL:  webhookDedupTTL,
-		}).Result()
-		if errors.Is(err, redis.Nil) {
-			// Key already existed — duplicate webhook, acknowledge safely.
-			appLog.Infow("duplicate webhook ignored", "session", session.ID)
-			w.WriteHeader(http.StatusOK)
-			return
-		}
+		seen, err := gatewayRdb.Exists(r.Context(), dedupKey).Result()
 		if err != nil {
 			// Redis error — fail open to avoid silently dropping payments.
 			appLog.Warnw("webhook dedup redis error", zap.Error(err))
+		}
+		if seen > 0 {
+			appLog.Infow("duplicate webhook ignored", "session", session.ID)
+			w.WriteHeader(http.StatusOK)
+			return
 		}
 	}
 
@@ -496,10 +494,16 @@ func handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := kafkaClient.PublishMessage(r.Context(), messaging.TopicPaymentSuccess, msgBytes); err != nil {
+	if err := publishPaymentSuccess(r.Context(), msgBytes); err != nil {
 		appLog.Errorw("publish payment success", zap.Error(err))
 		http.Error(w, "publish failed", http.StatusInternalServerError)
 		return
+	}
+
+	if gatewayRdb != nil {
+		if err := gatewayRdb.Set(r.Context(), dedupKey, "1", webhookDedupTTL).Err(); err != nil {
+			appLog.Warnw("webhook dedup redis error", zap.Error(err))
+		}
 	}
 
 	appLog.Infow("payment success published", "trip", payload.TripID, "user", payload.UserID)

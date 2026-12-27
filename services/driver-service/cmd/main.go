@@ -142,6 +142,7 @@ func main() {
 	<-ctx.Done()
 	log.Infow("driver-service shutting down")
 	kafka.Wait()
+	time.AfterFunc(10*time.Second, grpcSrv.Stop) // open location streams never drain
 	grpcSrv.GracefulStop()
 }
 

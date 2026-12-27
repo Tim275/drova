@@ -40,11 +40,22 @@ func (c *TripConsumer) handleCreateSession(ctx context.Context, raw []byte) erro
 		return fmt.Errorf("unmarshal payment trip data: %w", err)
 	}
 
-	// Idempotency guard: Kafka at-least-once means this can fire twice for the same trip.
-	// If a session already exists, republish the checkout URL so the rider still gets it.
-	if existing, err := c.store.GetByTripID(ctx, data.TripID); err == nil && existing != nil {
-		c.log.Infow("payment session already exists, skipping duplicate", "trip", data.TripID, "session", existing.StripeSessionID)
-		return nil
+	// redelivery: republish a session that is still pending
+	existing, err := c.store.GetByTripID(ctx, data.TripID)
+	if err != nil {
+		return fmt.Errorf("look up payment: %w", err)
+	}
+	if existing != nil {
+		c.log.Infow("payment session already exists", "trip", data.TripID, "session", existing.StripeSessionID)
+		if existing.Status != types.PaymentStatusPending {
+			return nil
+		}
+		return c.publishSessionCreated(ctx, data.UserID, messaging.PaymentSessionCreated{
+			TripID:    existing.TripID,
+			SessionID: existing.StripeSessionID,
+			Amount:    existing.AmountCents,
+			Currency:  existing.Currency,
+		})
 	}
 
 	c.log.Infow("creating stripe session", "trip", data.TripID, "user", data.UserID, "amount", data.Amount, "currency", data.Currency)
@@ -66,16 +77,19 @@ func (c *TripConsumer) handleCreateSession(ctx context.Context, raw []byte) erro
 		CreatedAt:       time.Now().UTC(),
 	}
 	if err := c.store.Save(ctx, payment); err != nil {
-		c.log.Warnw("failed to save pending payment", "trip", data.TripID, "error", err)
+		return fmt.Errorf("save pending payment: %w", err)
 	}
 
-	created := messaging.PaymentSessionCreated{
+	return c.publishSessionCreated(ctx, data.UserID, messaging.PaymentSessionCreated{
 		TripID:      intent.TripID,
 		SessionID:   intent.StripeSessionID,
 		CheckoutURL: intent.CheckoutURL,
 		Amount:      intent.Amount,
 		Currency:    intent.Currency,
-	}
+	})
+}
+
+func (c *TripConsumer) publishSessionCreated(ctx context.Context, userID string, created messaging.PaymentSessionCreated) error {
 	createdBytes, err := json.Marshal(created)
 	if err != nil {
 		return fmt.Errorf("marshal created event: %w", err)
@@ -83,7 +97,7 @@ func (c *TripConsumer) handleCreateSession(ctx context.Context, raw []byte) erro
 
 	notification := messaging.KafkaMessage{
 		Type:    messaging.TopicPaymentSessionCreated,
-		OwnerID: data.UserID,
+		OwnerID: userID,
 		Data:    createdBytes,
 	}
 	payload, err := json.Marshal(notification)

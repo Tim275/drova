@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 
 	"drova/services/trip-service/internal/domain"
 	"drova/shared/contracts"
@@ -75,7 +76,12 @@ func (c *DriverConsumer) handleTripAccepted(ctx context.Context, data messaging.
 	}
 
 	if err := c.service.UpdateTrip(ctx, data.TripID, "accepted", driver); err != nil {
-		return fmt.Errorf("update trip: %w", err)
+		// redelivery after a failed publish: this driver already holds the trip
+		trip, getErr := c.service.GetTripByID(ctx, data.TripID)
+		held := []string{"accepted", "driver_arrived", "in_progress"}
+		if getErr != nil || trip == nil || !slices.Contains(held, trip.Status) || trip.DriverID != driver.Id {
+			return fmt.Errorf("update trip: %w", err)
+		}
 	}
 
 	payload := struct {

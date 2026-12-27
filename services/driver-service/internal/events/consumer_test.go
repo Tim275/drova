@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 	"drova/shared/messaging"
 	pb "drova/shared/proto/driver"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
 
@@ -138,5 +141,134 @@ func TestExtendTimerForDriver_WrongDriver(t *testing.T) {
 	restored := val.(pendingInfo)
 	if restored.driverID != "drv-correct" {
 		t.Errorf("restored entry has wrong driverID: %q", restored.driverID)
+	}
+}
+
+// newFailingPublishConsumer has a real (mini) Redis and a Kafka client whose publishes all fail.
+func newFailingPublishConsumer(t *testing.T, svc domain.DriverServicer) (*TripConsumer, *miniredis.Miniredis) {
+	t.Helper()
+	k := messaging.NewKafka([]string{"127.0.0.1:1"})
+	k.Close()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	return NewTripConsumer(k, svc, rdb, zap.NewNop().Sugar(), nil), mr
+}
+
+// Timer fires but the re-dispatch cannot be published → the trip goes to the waiting queue.
+func TestStartResponseTimer_PublishFails_QueuesTrip(t *testing.T) {
+	responseTimeout = 10 * time.Millisecond
+	defer func() { responseTimeout = 15 * time.Second }()
+
+	c, mr := newFailingPublishConsumer(t, &mockDriverSvc{})
+	event := testEvent("trip-requeue")
+	c.pending.Store(event.TripID, pendingInfo{event: event, driverID: "drv-1", cancel: func() {}})
+
+	c.startResponseTimer(context.Background(), event.TripID, "drv-1", event)
+
+	if !mr.Exists("drv:waiting:" + event.TripID) {
+		t.Fatal("trip must be queued when the retry publish fails")
+	}
+}
+
+type signalDriverSvc struct {
+	mockDriverSvc
+	cleared chan string
+}
+
+func (s *signalDriverSvc) ClearBusy(_ context.Context, driverID, _ string) { s.cleared <- driverID }
+
+// The reconnect passes the RegisterDriver request context, which ends right after the call.
+func TestExtendTimerForDriver_TimerOutlivesRequestContext(t *testing.T) {
+	responseTimeout = 30 * time.Millisecond
+	defer func() { responseTimeout = 15 * time.Second }()
+
+	svc := &signalDriverSvc{cleared: make(chan string, 1)}
+	c, _ := newFailingPublishConsumer(t, svc)
+	event := testEvent("trip-reconnect")
+	c.pending.Store(event.TripID, pendingInfo{event: event, driverID: "drv-1", cancel: func() {}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if !c.ExtendTimerForDriver(ctx, event.TripID, "drv-1") {
+		t.Fatal("expected the timer to be extended")
+	}
+	cancel()
+
+	select {
+	case <-svc.cleared:
+	case <-time.After(time.Second):
+		t.Fatal("driver stays busy: the extended timer died with the request context")
+	}
+}
+
+func responsePayload(t *testing.T, msgType, tripID, driverID string) []byte {
+	t.Helper()
+	data, err := json.Marshal(messaging.DriverTripResponseData{TripID: tripID, Driver: messaging.DriverInfo{ID: driverID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(messaging.KafkaMessage{Type: msgType, Data: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+// A queued trip that a driver accepts must leave the queue, or the next free driver gets it too.
+func TestHandleDriverResponse_AcceptLeavesTheQueue(t *testing.T) {
+	c, mr := newFailingPublishConsumer(t, &mockDriverSvc{})
+	event := testEvent("trip-queued")
+	c.waitingStore(context.Background(), event)
+
+	if err := c.handleDriverResponse(context.Background(), responsePayload(t, "driver.cmd.trip_accept", event.TripID, "drv-1")); err != nil {
+		t.Fatal(err)
+	}
+
+	if mr.Exists("drv:waiting:" + event.TripID) {
+		t.Fatal("accepted trip is still queued")
+	}
+}
+
+// The trip is queued and offered at the same time: a freed driver must not get a second offer.
+func TestTryMatchWaiting_SkipsTripWithOpenOffer(t *testing.T) {
+	svc := &searchCountingSvc{}
+	c, _ := newFailingPublishConsumer(t, svc)
+	event := testEvent("trip-offered")
+	c.waitingStore(context.Background(), event)
+	c.pending.Store(event.TripID, pendingInfo{event: event, driverID: "drv-1", cancel: func() {}})
+
+	c.TryMatchWaiting(context.Background(), event.PackageSlug, 0, 0)
+
+	if svc.searches != 0 {
+		t.Fatal("looked for a second driver while the first offer is open")
+	}
+}
+
+type searchCountingSvc struct {
+	mockDriverSvc
+	searches int
+}
+
+func (s *searchCountingSvc) FindAvailableDrivers(context.Context, string, float64, float64, []string) []*pb.Driver {
+	s.searches++
+	return nil
+}
+
+// A second offer replaced this driver's pending entry: their own timeout still has to free them.
+func TestStartResponseTimer_ReplacedOffer_ClearsBusy(t *testing.T) {
+	responseTimeout = 10 * time.Millisecond
+	defer func() { responseTimeout = 15 * time.Second }()
+
+	svc := &mockDriverSvc{}
+	c := newTestConsumer(svc)
+	event := testEvent("trip-two-offers")
+	c.pending.Store(event.TripID, pendingInfo{event: event, driverID: "drv-2", cancel: func() {}})
+
+	c.startResponseTimer(context.Background(), event.TripID, "drv-1", event)
+
+	if svc.clearBusyID != "drv-1" {
+		t.Fatalf("first driver stays busy, ClearBusy got %q", svc.clearBusyID)
+	}
+	if val, ok := c.pending.Load(event.TripID); !ok || val.(pendingInfo).driverID != "drv-2" {
+		t.Fatal("the second driver's offer must stay pending")
 	}
 }

@@ -1371,10 +1371,13 @@
         window.lastAssignedDriver = d;
         activeTripDriverID = d.id || '';
         if (d.trip_id) activeTripID = d.trip_id;
-        currentTripPhase = 'accepted';
         if (pickupMarker) pickupMarker.setDraggable(false);
         if (destinationMarker) destinationMarker.setDraggable(false);
-        setTripStatus('Driver found', 'On the way to you', true);
+        // a redelivered event can arrive after the driver moved on: keep the later phase
+        if (!currentTripPhase) {
+          currentTripPhase = 'accepted';
+          setTripStatus('Driver found', 'On the way to you', true);
+        }
         if (d.lat && d.lng) { updateRiderETA(d.lat, d.lng); updateLiveRoute(d.lat, d.lng); }
         const card = document.getElementById('driverInfoCard');
         const driverName = d.name || 'Driver';

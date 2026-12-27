@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"drova/services/payment-service/internal/domain"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -43,6 +45,9 @@ func (s *paymentStore) GetByTripID(ctx context.Context, tripID string) (*domain.
 	).Scan(&p.ID, &p.TripID, &p.UserID, &p.DriverID, &p.AmountCents, &p.Currency, &p.Status,
 		&p.StripeSessionID, &p.StripePaymentIntentID,
 		&p.DriverPayoutCents, &p.PlatformFeeCents, &p.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil // no payment for this trip yet
+	}
 	if err != nil {
 		return nil, err
 	}
