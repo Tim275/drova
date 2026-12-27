@@ -336,7 +336,7 @@ func handleTripHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := fmt.Sprintf("%d", claims.UserID)
 
-	var resp interface{}
+	trips := []*pbt.TripHistoryItem{} // an empty history is [], not null
 	_, histErr := grpc_clients.TripBreaker.Execute(func() (interface{}, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
@@ -344,7 +344,7 @@ func handleTripHistory(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		resp = res.GetTrips()
+		trips = append(trips, res.GetTrips()...)
 		return nil, nil
 	})
 	if histErr != nil {
@@ -356,7 +356,7 @@ func handleTripHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "trip service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, trips)
 }
 
 func handleDriverHistory(w http.ResponseWriter, r *http.Request) {
@@ -367,7 +367,7 @@ func handleDriverHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	driverID := fmt.Sprintf("%d", claims.UserID)
 
-	var resp interface{}
+	trips := []*pbt.DriverTripHistoryItem{} // an empty history is [], not null
 	_, err := grpc_clients.TripBreaker.Execute(func() (interface{}, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
@@ -375,7 +375,7 @@ func handleDriverHistory(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		resp = res.GetTrips()
+		trips = append(trips, res.GetTrips()...)
 		return nil, nil
 	})
 	if err != nil {
@@ -387,7 +387,7 @@ func handleDriverHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "trip service unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, trips)
 }
 
 func handleTripRate(w http.ResponseWriter, r *http.Request) {

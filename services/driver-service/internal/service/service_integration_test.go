@@ -136,3 +136,15 @@ func TestGetNearbyDrivers_AllPackagesAndDedup(t *testing.T) {
 		t.Errorf("want 2 drivers across packages, got %d (%+v)", len(got), got)
 	}
 }
+
+func TestGetNearbyDrivers_CapsRadius(t *testing.T) {
+	svc, _, _ := setupReal(t)
+	ctx := context.Background()
+	svc.RegisterDriver(ctx, "near", "economy", "A", lat+0.01, lng)
+	svc.RegisterDriver(ctx, "far", "economy", "B", lat+1, lng) // about 111 km north
+
+	got := svc.GetNearbyDrivers(ctx, "economy", lat, lng, 20000)
+	if len(got) != 1 || got[0].Id != "near" {
+		t.Fatalf("want only the near driver, got %+v", got)
+	}
+}

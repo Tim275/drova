@@ -363,26 +363,14 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 		driverData.Driver.ProfilePicture = avatarURL
 	}
 
-	var locationStream pb.DriverService_StreamLocationClient
-	_, lsErr := grpc_clients.DriverBreaker.Execute(func() (interface{}, error) {
-		stream, err := grpc_clients.DriverClient.StreamLocation(ctx)
-		if err != nil {
+	location := locationSender{open: func() (stream pb.DriverService_StreamLocationClient, err error) {
+		_, err = grpc_clients.DriverBreaker.Execute(func() (interface{}, error) {
+			stream, err = grpc_clients.DriverClient.StreamLocation(ctx)
 			return nil, err
-		}
-		locationStream = stream
-		return nil, nil
-	})
-	if lsErr != nil {
-		appLog.Warnw("location stream open failed", "driver", claims.UserID, zap.Error(lsErr))
-	} else {
-		appLog.Infow("location stream opened", "driver", claims.UserID)
-	}
-	defer func() {
-		if locationStream != nil {
-			_ = locationStream.CloseSend()
-			appLog.Infow("location stream closed", "driver", claims.UserID)
-		}
-	}()
+		})
+		return stream, err
+	}}
+	defer location.close()
 
 	driverConnManager.Add(userID, conn)
 	defer driverConnManager.Remove(userID)
@@ -453,15 +441,9 @@ func handleDriversWebSocket(w http.ResponseWriter, r *http.Request) {
 			lastDriverLat = locData.Lat
 			lastDriverLng = locData.Lng
 			appLog.Debugw("location update", "driver", logger.Clean(userID), "lat", locData.Lat, "lng", locData.Lng, "rider", logger.Clean(locData.RiderID))
-			if locationStream != nil {
-				if err := locationStream.Send(&pb.LocationUpdate{
-					DriverId:  userID,
-					Latitude:  locData.Lat,
-					Longitude: locData.Lng,
-				}); err != nil {
-					appLog.Warnw("location stream send", zap.Error(err))
-					locationStream = nil
-				}
+			update := &pb.LocationUpdate{DriverId: userID, Latitude: locData.Lat, Longitude: locData.Lng}
+			if err := location.send(update); err != nil {
+				appLog.Warnw("location stream send", zap.Error(err))
 			}
 			if locData.RiderID != "" && drivesRider(r.Context(), userID, locData.RiderID) {
 				if gatewayRdb != nil {

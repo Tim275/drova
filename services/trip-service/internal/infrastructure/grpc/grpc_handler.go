@@ -166,6 +166,9 @@ func (h *gRPCHandler) CancelTrip(ctx context.Context, req *pb.CancelTripRequest)
 }
 
 func (h *gRPCHandler) PreviewTrip(ctx context.Context, req *pb.PreviewTripRequest) (*pb.PreviewTripResponse, error) {
+	if !onGlobe(req.GetStartLocation()) || !onGlobe(req.GetEndLocation()) {
+		return nil, status.Error(codes.InvalidArgument, "invalid coordinates")
+	}
 	pickup := &contracts.Coordinate{
 		Latitude:  req.GetStartLocation().Latitude,
 		Longitude: req.GetStartLocation().Longitude,
@@ -205,4 +208,13 @@ func (h *gRPCHandler) PreviewTrip(ctx context.Context, req *pb.PreviewTripReques
 		Route:     route.ToProto(),
 		RideFares: domain.ToRideFaresProto(fares),
 	}, nil
+}
+
+// onGlobe is false for a missing point and for values no map has; NaN fails every comparison.
+func onGlobe(c *pb.Coordinate) bool {
+	if c == nil {
+		return false
+	}
+	lat, lng := c.GetLatitude(), c.GetLongitude()
+	return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
 }
