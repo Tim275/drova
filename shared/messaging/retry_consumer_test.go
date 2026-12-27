@@ -89,3 +89,22 @@ func TestProcessRetries_SkipsOtherConsumerGroups(t *testing.T) {
 		t.Fatalf("want both offsets committed, got %v", committed)
 	}
 }
+
+func TestProcessMessages_KafkaDown_NothingCommitted(t *testing.T) {
+	k := NewKafka([]string{"127.0.0.1:1"})
+	k.Close()
+
+	r := &fakeReader{msgs: []kafka.Message{{Offset: 0, Value: []byte(`"bad"`)}, {Offset: 1, Value: []byte(`"good"`)}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	k.processMessages(ctx, r, "topic", "mine", func(_ context.Context, b []byte) error {
+		if string(b) == `"bad"` {
+			return errors.New("handler failed")
+		}
+		return nil
+	})
+
+	if len(r.committed) != 0 {
+		t.Fatalf("message lost, committed offsets %v", r.committed)
+	}
+}
