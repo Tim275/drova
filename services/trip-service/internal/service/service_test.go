@@ -97,7 +97,7 @@ func TestCancelTrip_SetsStatusCancelled(t *testing.T) {
 	fare := &domain.RideFareModel{UserID: "u1"}
 	trip, _ := svc.CreateTrip(context.Background(), fare)
 
-	if err := svc.CancelTrip(context.Background(), trip.ID); err != nil {
+	if err := svc.CancelTrip(context.Background(), trip.ID, "u1"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -111,7 +111,7 @@ func TestCancelTrip_NotFound(t *testing.T) {
 	repo := newFakeRepo()
 	svc := NewService(repo, &noopUsers{}, nil, nil)
 
-	err := svc.CancelTrip(context.Background(), "nonexistent")
+	err := svc.CancelTrip(context.Background(), "nonexistent", "u1")
 	if err == nil {
 		t.Fatal("expected error for unknown trip")
 	}
@@ -167,7 +167,7 @@ func TestExpireSearch_NonSearchingTripNotExpired(t *testing.T) {
 
 	fare := &domain.RideFareModel{UserID: "u1"}
 	trip, _ := svc.CreateTrip(context.Background(), fare)
-	_ = svc.CancelTrip(context.Background(), trip.ID)
+	_ = svc.CancelTrip(context.Background(), trip.ID, "u1")
 
 	expired, err := svc.ExpireSearch(context.Background(), trip.ID)
 	if err != nil {

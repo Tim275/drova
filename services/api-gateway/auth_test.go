@@ -111,12 +111,26 @@ func TestTokenFromRequest_BearerHeader(t *testing.T) {
 	}
 }
 
-func TestTokenFromRequest_QueryParam(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "/?token=querytok", nil)
+func TestQueryToken_OnlyForDevWebSocket(t *testing.T) {
+	jwtSecret = testSecret
+	url := "/?token=" + makeTestToken(t, testSecret, 42, time.Hour)
 
-	got := tokenFromRequest(r)
-	if got != "querytok" {
-		t.Errorf("want 'querytok', got %q", got)
+	w := httptest.NewRecorder()
+	requireAuth(func(http.ResponseWriter, *http.Request) {})(w, httptest.NewRequest(http.MethodGet, url, nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("REST with ?token=: want 401, got %d", w.Code)
+	}
+
+	prev := wsRequireTicket
+	t.Cleanup(func() { wsRequireTicket = prev })
+
+	wsRequireTicket = false
+	if _, err := resolveWSAuth(httptest.NewRequest(http.MethodGet, url, nil)); err != nil {
+		t.Errorf("dev websocket with ?token=: %v", err)
+	}
+	wsRequireTicket = true
+	if _, err := resolveWSAuth(httptest.NewRequest(http.MethodGet, url, nil)); err == nil {
+		t.Error("prod websocket with ?token=: want error")
 	}
 }
 

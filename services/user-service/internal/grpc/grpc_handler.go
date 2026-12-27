@@ -7,6 +7,7 @@ import (
 
 	"drova/services/user-service/internal/auth"
 	"drova/services/user-service/internal/domain"
+	"drova/services/user-service/internal/middleware"
 	"drova/services/user-service/internal/service"
 	pb "drova/shared/proto/user"
 
@@ -28,8 +29,12 @@ func New(svc *service.UserService, authenticator *auth.Authenticator, blacklist 
 }
 
 func (h *Handler) Register(ctx context.Context, req *pb.RegisterRequest) (*pb.RegisterResponse, error) {
-	if req.Email == "" || req.Password == "" || req.DisplayName == "" || req.Role == "" {
-		return nil, status.Error(codes.InvalidArgument, "display_name, email, password and role required")
+	reg := middleware.Registration{
+		DisplayName: req.DisplayName, Email: req.Email, Phone: req.Phone,
+		Password: req.Password, Role: domain.Role(req.Role),
+	}
+	if !reg.Valid() {
+		return nil, status.Error(codes.InvalidArgument, "validation failed: check required fields and format")
 	}
 
 	user, err := h.svc.Register(ctx, req.Email, req.Password, domain.Role(req.Role), req.DisplayName, req.Phone)
@@ -87,6 +92,10 @@ func (h *Handler) GetUser(ctx context.Context, req *pb.GetUserRequest) (*pb.User
 }
 
 func (h *Handler) UpdateProfile(ctx context.Context, req *pb.UpdateProfileRequest) (*pb.UserResponse, error) {
+	p := middleware.Profile{DisplayName: req.DisplayName, AvatarURL: req.AvatarUrl, Phone: req.Phone, Address: req.Address}
+	if !p.Valid() {
+		return nil, status.Error(codes.InvalidArgument, "check profile fields and format")
+	}
 	if err := h.svc.UpdateProfile(ctx, req.UserId, req.DisplayName, req.AvatarUrl, req.Phone, req.Address); err != nil {
 		h.log.Errorw("grpc update profile", zap.Error(err))
 		return nil, status.Error(codes.Internal, "could not update profile")

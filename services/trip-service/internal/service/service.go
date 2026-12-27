@@ -182,8 +182,8 @@ func (s *service) UpdateTrip(ctx context.Context, tripID string, status string, 
 	return s.repo.UpdateTrip(ctx, tripID, status, driver)
 }
 
-func (s *service) CancelTrip(ctx context.Context, tripID string) error {
-	return s.repo.CancelTrip(ctx, tripID)
+func (s *service) CancelTrip(ctx context.Context, tripID, userID string) error {
+	return s.repo.CancelTrip(ctx, tripID, userID)
 }
 
 func (s *service) ExpireSearch(ctx context.Context, tripID string) (bool, error) {

@@ -49,6 +49,10 @@ func main() {
 		appLog.Warnw("tracing init failed", zap.Error(err))
 	}
 
+	if len(jwtSecret) < 32 {
+		appLog.Fatalw("JWT_SECRET must be at least 32 characters")
+	}
+
 	appLog.Infow("api-gateway starting")
 
 	kafkaClient = messaging.NewKafka(strings.Split(kafkaBrokers, ","))

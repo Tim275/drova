@@ -6,16 +6,15 @@ import (
 )
 
 type previewTripRequest struct {
-	UserID         string               `json:"userID"`
 	Pickup         contracts.Coordinate `json:"pickup"`
 	Destination    contracts.Coordinate `json:"destination"`
 	PickupAddress  string               `json:"pickupAddress"`
 	DropoffAddress string               `json:"dropoffAddress"`
 }
 
-func (p *previewTripRequest) toProto() *pb.PreviewTripRequest {
+func (p *previewTripRequest) toProto(userID string) *pb.PreviewTripRequest {
 	return &pb.PreviewTripRequest{
-		UserID: p.UserID,
+		UserID: userID,
 		StartLocation: &pb.Coordinate{
 			Latitude:  p.Pickup.Latitude,
 			Longitude: p.Pickup.Longitude,
@@ -31,12 +30,11 @@ func (p *previewTripRequest) toProto() *pb.PreviewTripRequest {
 
 type startTripRequest struct {
 	RideFareID string `json:"rideFareID"`
-	UserID     string `json:"userID"`
 }
 
-func (c *startTripRequest) toProto() *pb.CreateTripRequest {
+func (c *startTripRequest) toProto(userID string) *pb.CreateTripRequest {
 	return &pb.CreateTripRequest{
 		RideFareID: c.RideFareID,
-		UserID:     c.UserID,
+		UserID:     userID,
 	}
 }
