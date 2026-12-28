@@ -3,11 +3,13 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"drova/services/trip-service/internal/domain"
 	pbd "drova/shared/proto/driver"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -16,6 +18,14 @@ type pgRepository struct{ db *pgxpool.Pool }
 
 func NewPostgresRepository(db *pgxpool.Pool) domain.TripRepository {
 	return &pgRepository{db: db}
+}
+
+// notFound keeps a database outage apart from a missing row.
+func notFound(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrNotFound
+	}
+	return err
 }
 
 func (r *pgRepository) CreateTrip(ctx context.Context, trip *domain.TripModel) (*domain.TripModel, error) {
@@ -109,7 +119,7 @@ func (r *pgRepository) GetRideFareByID(ctx context.Context, id string) (*domain.
 		&f.PickupLat, &f.PickupLng, &f.DropoffLat, &f.DropoffLng,
 		&f.DistanceMeters, &f.DurationSeconds)
 	if err != nil {
-		return nil, fmt.Errorf("fare %s not found", id)
+		return nil, fmt.Errorf("fare %s: %w", id, notFound(err))
 	}
 	if routeJSON != nil {
 		if err := json.Unmarshal(routeJSON, &f.Route); err != nil {
@@ -139,7 +149,7 @@ func (r *pgRepository) GetTripByID(ctx context.Context, id string) (*domain.Trip
 		&t.Rating, &t.CreatedAt,
 		&fareID, &fareUserID, &farePackage, &farePriceCents, &fareRouteJSON)
 	if err != nil {
-		return nil, domain.ErrNotFound
+		return nil, notFound(err)
 	}
 	if fareID.Valid {
 		f := &domain.RideFareModel{
@@ -369,7 +379,7 @@ func (r *pgRepository) GetTripsByDriver(ctx context.Context, driverID string) ([
 
 func (r *pgRepository) RateTrip(ctx context.Context, tripID, userID string, rating int) error {
 	if rating < 1 || rating > 5 {
-		return fmt.Errorf("invalid rating %d: must be 1–5", rating)
+		return fmt.Errorf("%w rating %d: must be 1–5", domain.ErrInvalid, rating)
 	}
 	tag, err := r.db.Exec(ctx,
 		`UPDATE trips SET rating=$1 WHERE id=$2 AND user_id=$3 AND status IN ('completed','paid')`,
@@ -378,7 +388,7 @@ func (r *pgRepository) RateTrip(ctx context.Context, tripID, userID string, rati
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("trip not found, not owned, or not completed")
+		return fmt.Errorf("trip %q: not owned or not completed: %w", tripID, domain.ErrNotFound)
 	}
 	return nil
 }

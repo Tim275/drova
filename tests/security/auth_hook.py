@@ -45,7 +45,7 @@ def send(zap, target, method, path, body):
         f"{method} {target}{path} HTTP/1.1\r\nHost: {host}\r\n"
         f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n{data}"
     )
-    return int(res[0]["responseHeader"].split()[1])
+    return int(res[0]["responseHeader"].split()[1]), res[0]["responseBody"]
 
 
 def zap_started(zap, target):
@@ -65,9 +65,10 @@ def zap_started(zap, target):
 
     zap.ascan.set_option_max_scan_duration_in_mins(10)  # Token gilt 15 min
     for method, path, body in ROUTES:
-        status = send(zap, target, method, path, body)
+        status, text = send(zap, target, method, path, body)
         print(f"auth_hook: {method} {path} -> {status}")
         if path == "/v1/users/me" and status != 200:
             raise RuntimeError("auth_hook: Token wird nicht angenommen")
-        if status == 405 or (status == 404 and "activate" not in path):
+        # 404 aus dem Router, nicht "Fahrt unbekannt"
+        if status == 405 or "404 page not found" in text:
             raise RuntimeError(f"auth_hook: Route fehlt: {method} {path}")
