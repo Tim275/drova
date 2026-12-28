@@ -147,33 +147,11 @@ func handleTripPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := fmt.Sprintf("%d", claims.UserID)
 
-	var result interface{}
-	var businessErr error
-	_, err := grpc_clients.TripBreaker.Execute(func() (interface{}, error) {
-		preview, err := grpc_clients.TripClient.PreviewTrip(r.Context(), reqBody.toProto(userID))
-		if err != nil {
-			if !grpc_clients.IsBreakerError(err) {
-				businessErr = err
-				return nil, nil
-			}
-			return nil, err
-		}
-		result = preview
-		return nil, nil
+	result, err := grpc_clients.TripBreaker.Execute(func() (interface{}, error) {
+		return grpc_clients.TripClient.PreviewTrip(r.Context(), reqBody.toProto(userID))
 	})
-	if businessErr != nil {
-		appLog.Warnw("preview trip: no route", zap.Error(businessErr))
-		http.Error(w, "no route found for the given locations", http.StatusBadRequest)
-		return
-	}
 	if err != nil {
-		if err == gobreaker.ErrOpenState {
-			appLog.Warnw("trip service circuit open")
-			http.Error(w, "trip service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		appLog.Errorw("preview trip", zap.Error(err))
-		http.Error(w, "failed to preview trip", http.StatusInternalServerError)
+		grpcErrToHTTP(w, err)
 		return
 	}
 
@@ -342,12 +320,7 @@ func handleTripHistory(w http.ResponseWriter, r *http.Request) {
 		return nil, nil
 	})
 	if histErr != nil {
-		if histErr == gobreaker.ErrOpenState {
-			http.Error(w, "trip service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		appLog.Errorw("trip history", zap.Error(histErr))
-		http.Error(w, "trip service unavailable", http.StatusServiceUnavailable)
+		grpcErrToHTTP(w, histErr)
 		return
 	}
 	writeJSON(w, http.StatusOK, trips)
@@ -373,12 +346,7 @@ func handleDriverHistory(w http.ResponseWriter, r *http.Request) {
 		return nil, nil
 	})
 	if err != nil {
-		if err == gobreaker.ErrOpenState {
-			http.Error(w, "trip service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		appLog.Errorw("driver history", zap.Error(err))
-		http.Error(w, "trip service unavailable", http.StatusServiceUnavailable)
+		grpcErrToHTTP(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, trips)
@@ -661,7 +629,7 @@ func handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func grpcErrToHTTP(w http.ResponseWriter, err error) {
-	if err == gobreaker.ErrOpenState {
+	if err == gobreaker.ErrOpenState || err == gobreaker.ErrTooManyRequests {
 		http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)
 		return
 	}
