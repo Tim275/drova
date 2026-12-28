@@ -643,6 +643,8 @@ func grpcErrToHTTP(w http.ResponseWriter, err error) {
 		http.Error(w, st.Message(), http.StatusUnauthorized)
 	case codes.InvalidArgument:
 		http.Error(w, st.Message(), http.StatusBadRequest)
+	case codes.Canceled:
+		w.WriteHeader(499) // the caller hung up, a 5xx would count against the canary
 	case codes.Unavailable, codes.DeadlineExceeded:
 		appLog.Errorw("grpc error", "code", st.Code(), "msg", st.Message())
 		http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)

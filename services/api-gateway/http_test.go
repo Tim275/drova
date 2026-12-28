@@ -287,6 +287,7 @@ func TestTripRoutes_ErrorStatus(t *testing.T) {
 			codes.Internal:         http.StatusInternalServerError,
 			codes.Unavailable:      http.StatusServiceUnavailable,
 			codes.DeadlineExceeded: http.StatusServiceUnavailable,
+			codes.Canceled:         499,
 		} {
 			grpc_clients.TripClient = failingTripClient{err: status.Error(code, "x")}
 			r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
