@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.25.0](https://github.com/Tim275/drova/compare/v0.24.1...v0.25.0) (2026-12-28)
+
+
+### Features
+
+* expose circuit breaker state ([#342](https://github.com/Tim275/drova/issues/342)) ([df4e5cd](https://github.com/Tim275/drova/commit/df4e5cdcfe23c148f24f1d30ef5696a2ef793aa3))
+* trace all gateway endpoints ([#340](https://github.com/Tim275/drova/issues/340)) ([3be5895](https://github.com/Tim275/drova/commit/3be589534c3608b5eb536d8ffd327efdb6c69d4b))
+
+
+### Bug Fixes
+
+* harden all services ([#387](https://github.com/Tim275/drova/issues/387)) ([dc71eaf](https://github.com/Tim275/drova/commit/dc71eaf9ad697652b85ba87a91d70363e0d1c7ff))
+* patch go vulnerabilities ([#370](https://github.com/Tim275/drova/issues/370)) ([d3b51c1](https://github.com/Tim275/drova/commit/d3b51c1a7787aa3d83b6a9d68ab10b76adc17e6a))
+* silent data loss ([#388](https://github.com/Tim275/drova/issues/388)) ([8bfb4d9](https://github.com/Tim275/drova/commit/8bfb4d947b53a3608d7e03fd35ac092314dde5da))
+* survive kafka outages ([#389](https://github.com/Tim275/drova/issues/389)) ([a081d98](https://github.com/Tim275/drova/commit/a081d98a8b489aecef03a7a59ec36623467acd96))
+* trip error codes ([#391](https://github.com/Tim275/drova/issues/391)) ([8ab9c1a](https://github.com/Tim275/drova/commit/8ab9c1aab9ab04a18dd8f03315279d6d92112bcf))
+* zap scans all routes ([#390](https://github.com/Tim275/drova/issues/390)) ([ba44d50](https://github.com/Tim275/drova/commit/ba44d5066eaa667a9e9992ba694c9d0138f8fec2))
+
 ## [0.24.1](https://github.com/Tim275/drova/compare/v0.24.0...v0.24.1) (2026-09-11)
 
 
