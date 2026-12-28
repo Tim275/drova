@@ -9,6 +9,9 @@ func TestPartitionKey(t *testing.T) {
 		want    string
 	}{
 		{"trip_id wins over owner_id", `{"trip_id":"t1","owner_id":"o1"}`, "t1"},
+		{"trip_id inside the envelope", `{"type":"x","owner_id":"o1","data":{"trip_id":"t1"}}`, "t1"},
+		{"envelope without a trip", `{"type":"x","owner_id":"o1","data":{"lat":1}}`, "o1"},
+		{"data is not an object", `{"type":"x","owner_id":"o1","data":"bm8="}`, "o1"},
 		{"owner_id when no trip_id", `{"owner_id":"o1"}`, "o1"},
 		{"user_id fallback", `{"user_id":"u1"}`, "u1"},
 		{"driver_id fallback", `{"driver_id":"d1"}`, "d1"},

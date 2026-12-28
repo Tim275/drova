@@ -13,6 +13,7 @@ import (
 	"drova/services/api-gateway/grpc_clients"
 	pbt "drova/shared/proto/trip"
 
+	"github.com/sony/gobreaker"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -255,19 +256,38 @@ func (f failingTripClient) RateTrip(context.Context, *pbt.RateTripRequest, ...gr
 	return nil, f.err
 }
 
+func (f failingTripClient) PreviewTrip(context.Context, *pbt.PreviewTripRequest, ...grpc.CallOption) (*pbt.PreviewTripResponse, error) {
+	return nil, f.err
+}
+
+func (f failingTripClient) GetTripsByUser(context.Context, *pbt.GetTripsRequest, ...grpc.CallOption) (*pbt.TripsResponse, error) {
+	return nil, f.err
+}
+
+func (f failingTripClient) GetTripsByDriver(context.Context, *pbt.GetTripsRequest, ...grpc.CallOption) (*pbt.DriverTripsResponse, error) {
+	return nil, f.err
+}
+
 func TestTripRoutes_ErrorStatus(t *testing.T) {
 	jwtSecret = testSecret
-	grpc_clients.InitBreakers(zap.NewNop().Sugar())
 	prev := grpc_clients.TripClient
 	t.Cleanup(func() { grpc_clients.TripClient = prev })
 
-	for path, handler := range map[string]http.HandlerFunc{"/trip/start": handleTripStart, "/trip/rate": handleTripRate} {
+	for path, handler := range map[string]http.HandlerFunc{
+		"/trip/start":           handleTripStart,
+		"/trip/rate":            handleTripRate,
+		"/trip/preview":         handleTripPreview,
+		"/trips/history":        handleTripHistory,
+		"/trips/driver-history": handleDriverHistory,
+	} {
+		grpc_clients.InitBreakers(zap.NewNop().Sugar())
 		for code, want := range map[codes.Code]int{
 			codes.NotFound:         http.StatusNotFound,
 			codes.InvalidArgument:  http.StatusBadRequest,
 			codes.Internal:         http.StatusInternalServerError,
 			codes.Unavailable:      http.StatusServiceUnavailable,
 			codes.DeadlineExceeded: http.StatusServiceUnavailable,
+			codes.Canceled:         499,
 		} {
 			grpc_clients.TripClient = failingTripClient{err: status.Error(code, "x")}
 			r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
@@ -277,6 +297,16 @@ func TestTripRoutes_ErrorStatus(t *testing.T) {
 			if w.Code != want {
 				t.Errorf("%s %v: want %d, got %d", path, code, want, w.Code)
 			}
+		}
+	}
+}
+
+func TestGrpcErrToHTTP_BreakerRejects(t *testing.T) {
+	for _, err := range []error{gobreaker.ErrOpenState, gobreaker.ErrTooManyRequests} {
+		w := httptest.NewRecorder()
+		grpcErrToHTTP(w, err)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%v: want 503, got %d", err, w.Code)
 		}
 	}
 }

@@ -47,7 +47,8 @@ if command -v crane &>/dev/null; then
   echo
   echo "--- DIGEST PINNING ---"
   for name in $(yq '.images[] | select(.name | test("harbor.timourhomelab.org/drova/")) | .name' "$KUSTOMIZATION_FILE"); do
-    DIGEST=$(crane digest "${name}:${INPUT_TAG}")
+    # same digest as in Harbor, which mirrors ghcr
+    DIGEST=$(crane digest "ghcr.io/tim275/drova/${name##*/}:${INPUT_TAG}")
     yq e -i '(.images[] | select(.name == "'"$name"'")).digest = "'"$DIGEST"'"' "$KUSTOMIZATION_FILE"
     echo "${name}:${INPUT_TAG}@${DIGEST}"
   done

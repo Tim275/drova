@@ -120,18 +120,14 @@ func (k *Kafka) EnsureTopics(topics ...string) error {
 		}
 		defer ctrlConn.Close()
 
-		rf := 1
-		if v := os.Getenv("KAFKA_REPLICATION_FACTOR"); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				rf = n
-			}
-		}
+		rf := positiveEnv("KAFKA_REPLICATION_FACTOR")
+		partitions := positiveEnv("KAFKA_NUM_PARTITIONS")
 
 		configs := make([]kafka.TopicConfig, 0, len(topics))
 		for _, t := range topics {
 			configs = append(configs, kafka.TopicConfig{
 				Topic:             t,
-				NumPartitions:     1,
+				NumPartitions:     partitions,
 				ReplicationFactor: rf,
 			})
 		}
@@ -143,6 +139,13 @@ func (k *Kafka) EnsureTopics(topics ...string) error {
 		log.Printf("ensured %d kafka topics exist", len(topics))
 		return nil
 	})
+}
+
+func positiveEnv(key string) int {
+	if n, err := strconv.Atoi(os.Getenv(key)); err == nil && n > 0 {
+		return n
+	}
+	return 1
 }
 
 func (k *Kafka) RegisterSchemas(ctx context.Context, subjects map[string]avro.Schema) {
@@ -167,7 +170,7 @@ func (k *Kafka) PublishAvro(ctx context.Context, topic string, schemaID int, avr
 	return k.PublishMessage(ctx, topic, payload)
 }
 
-// partitionKey peeks well-known entity IDs from a JSON event payload so related
+// partitionKey peeks well-known entity IDs from a JSON event or its envelope so related
 // messages (same trip, then owner/user/driver/rider) hash to the same Kafka
 // partition and stay ordered once topics have more than one partition. Returns
 // nil for payloads without a known ID, letting the balancer round-robin them.
@@ -178,13 +181,16 @@ func partitionKey(message []byte) []byte {
 		UserID   string `json:"user_id"`
 		DriverID string `json:"driver_id"`
 		RiderID  string `json:"rider_id"`
+		Data     struct {
+			TripID string `json:"trip_id"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(message, &probe); err != nil {
-		return nil
-	}
+	_ = json.Unmarshal(message, &probe) // a wrong type still fills the other fields
 	switch {
 	case probe.TripID != "":
 		return []byte(probe.TripID)
+	case probe.Data.TripID != "":
+		return []byte(probe.Data.TripID)
 	case probe.OwnerID != "":
 		return []byte(probe.OwnerID)
 	case probe.UserID != "":
@@ -272,6 +278,8 @@ func (k *Kafka) consumeLoop(ctx context.Context, topic, groupID string, handler 
 		GroupID:     groupID,
 		Dialer:      k.dialer,
 		StartOffset: kafka.FirstOffset,
+		// added partitions stay unread until the next rebalance without this
+		WatchPartitionChanges: true,
 	})
 	defer reader.Close()
 
